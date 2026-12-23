@@ -72,14 +72,31 @@ def docker_launcher(stack):
     uid = getattr(os, 'getuid', lambda: 10001)() or 10001
     gid = getattr(os, 'getgid', lambda: 10001)() or 10001
     images = verify_images.main()
-    docker_runtime.call('network', 'create', '--driver', 'bridge', '--opt',
-                        'com.docker.network.bridge.enable_icc=false', prefix)
-    stack.callback(docker_runtime.call, 'network', 'rm', prefix)
+    # CodeBuild may not support the kernel bridge filtering needed for ICC.
+    # Keep the normal shared bridge when possible. Otherwise give each test
+    # container its own bridge so that no two runtimes share a network.
+    create = ('network', 'create', '--driver', 'bridge')
+    bridge = docker_runtime.call(*create, '--opt', 'com.docker.network.bridge.enable_icc=false',
+                                 prefix, check=False)
+    if bridge.returncode:
+        print('Docker bridge setup failed:', bridge.stderr.strip(), file=sys.stderr, flush=True)
+        if not os.environ.get('CODEBUILD_BUILD_ID'):
+            bridge.check_returncode()
+        print('CodeBuild: using a separate Docker bridge for each runtime', flush=True)
+    else:
+        stack.callback(docker_runtime.call, 'network', 'rm', prefix)
 
     def launch(conf, directory, port):
         name = prefix + '-' + conf['runtime_type']
+        network = prefix
+        if bridge.returncode:
+            network = name + '-net'
+            created = docker_runtime.call(*create, network, check=False)
+            if created.returncode:
+                raise RuntimeError(f'Cannot create {network}: {created.stderr.strip()}')
+            stack.callback(docker_runtime.call, 'network', 'rm', network)
         args = docker_runtime.command(conf, directory, port, uid, gid)
-        args[args.index('--network') + 1] = prefix
+        args[args.index('--network') + 1] = network
         args[args.index('--name') + 1] = name
         args[args.index('--label') + 1] = 'trivox.check=true'
         proc = subprocess.Popen(['docker', *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
