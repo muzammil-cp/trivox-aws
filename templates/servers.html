@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>My Servers - Trivox Control</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
+    <link rel="shortcut icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<meta name="csrf-token" content="{{ csrf_token() }}">
+    <script data-cfasync="false" src="{{ url_for('static', filename='js/security.js') }}"></script>
+</head>
+
+<body class="dashboard-body">
+    <div id="mobile-overlay" onclick="toggleSidebar()" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:999;"></div>
+
+    <div class="sidebar" id="sidebar">
+        <div class="brand">
+            <img src="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}" alt="Trivox Logo" class="brand-logo">
+            <span>Trivox</span>
+        </div>
+        <nav class="nav-menu">
+            <a href="{{ url_for('servers_home') }}" class="nav-item active"><i class="fa-solid fa-house"></i> <span>All Servers</span></a>
+            {% if is_admin %}
+            <a href="{{ url_for('admin') }}" class="nav-item"><i class="fa-solid fa-users-cog"></i> <span>Admin Panel</span></a>
+            {% endif %}
+            <a href="{{ url_for('logout') }}" class="nav-item text-danger"><i class="fa-solid fa-right-from-bracket"></i> <span>Logout</span></a>
+        </nav>
+    </div>
+
+    <div class="main-content">
+        <header class="topbar">
+            <div class="topbar-left">
+                <button class="mobile-toggle" onclick="toggleSidebar()"><i class="fa-solid fa-bars"></i></button>
+                <h2>All Servers</h2>
+            </div>
+            <div class="user-info">Logged in as: <span class="badge badge-info">{{ username }}</span></div>
+        </header>
+
+        <div class="content-wrapper">
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category, message in messages %}
+                        <div class="{{ 'alert-success' if category == 'success' else 'alert-error' }}">{{ message }}</div>
+                    {% endfor %}
+                {% endif %}
+            {% endwith %}
+
+            <div class="servers-summary-bar">
+                <div>
+                    <h3 style="margin-bottom: 4px; font-size: 18px;">Your Hosted Servers</h3>
+                    <p class="text-muted small" style="margin: 0;">Choose any server below to enter its Console, File Manager, and Startup Settings.</p>
+                </div>
+                <span id="servers-count-badge" class="badge badge-primary" style="font-size: 13px; padding: 6px 12px;">
+                    {{ servers|length }} Server(s) Assigned
+                </span>
+            </div>
+
+            {% if servers %}
+            <div class="servers-grid" id="servers-grid">
+                {% for srv in servers %}
+                <div class="server-card {{ 'is-running' if srv.is_running else 'is-stopped' }}" data-server-id="{{ srv.id }}">
+                    <div class="server-card-header">
+                        <div>
+                            <h3 class="server-card-title">{{ srv.name }}</h3>
+                            <span class="text-muted small">Server #{{ srv.id }}</span>
+                        </div>
+                        <span class="badge {{ 'badge-success' if srv.is_running else 'badge-danger' }} srv-status-badge" data-server-id="{{ srv.id }}">
+                            <i class="fa-solid fa-circle" style="font-size: 8px; margin-right: 4px;"></i>{{ srv.status }}
+                        </span>
+                    </div>
+
+                    <div class="server-card-badges">
+                        <span class="badge badge-primary"><i class="{{ srv.runtime_icon }}"></i> {{ srv.runtime_label }}</span>
+                        {% if srv.runtime_locked %}
+                        <span class="badge badge-danger" title="Language Locked by Admin"><i class="fa-solid fa-lock"></i> Locked</span>
+                        {% endif %}
+                        <span class="badge badge-info">Port: <span class="srv-port" data-server-id="{{ srv.id }}">{{ srv.port }}</span></span>
+                    </div>
+
+                    <div class="server-card-meta">
+                        <div class="meta-row">
+                            <span class="text-muted small">Entry File:</span>
+                            <code>{{ srv.startup_file }}</code>
+                        </div>
+                        <div class="meta-row">
+                            <span class="text-muted small">Public URL:</span>
+                            <a href="{{ srv.public_url if srv.is_running else '#' }}"
+                               target="_blank" rel="noopener noreferrer"
+                               class="srv-public-link {{ '' if srv.is_running else 'disabled' }}"
+                               data-server-id="{{ srv.id }}"
+                               onclick="return handleCardLinkClick(event, {{ 'true' if srv.is_running else 'false' }})">
+                                {{ srv.public_url }}
+                            </a>
+                        </div>
+                    </div>
+
+                    <div class="server-card-stats">
+                        <div class="srv-stat-box">
+                            <span class="srv-stat-label">CPU</span>
+                            <span class="srv-stat-val srv-cpu" data-server-id="{{ srv.id }}">{{ srv.cpu }}</span>
+                            <span class="srv-stat-lim">Limit: {{ srv.cpu_limit|int }}%</span>
+                        </div>
+                        <div class="srv-stat-box">
+                            <span class="srv-stat-label">RAM</span>
+                            <span class="srv-stat-val srv-mem" data-server-id="{{ srv.id }}">{{ srv.mem }}</span>
+                            <span class="srv-stat-lim">Limit: {{ srv.mem_limit|int }} MB</span>
+                        </div>
+                        <div class="srv-stat-box">
+                            <span class="srv-stat-label">Disk</span>
+                            <span class="srv-stat-val srv-disk" data-server-id="{{ srv.id }}">{{ srv.disk }}</span>
+                            <span class="srv-stat-lim">Limit: {{ srv.disk_limit|int }} MB</span>
+                        </div>
+                    </div>
+
+                    <div class="server-card-actions">
+                        <a href="{{ url_for('enter_server', server_id=srv.id) }}" class="btn btn-primary btn-sm" style="flex: 1; justify-content: center;">
+                            <i class="fa-solid fa-right-to-bracket"></i> Enter Server
+                        </a>
+                        <button type="button"
+                                class="btn btn-sm {{ 'btn-danger' if srv.is_running else 'btn-success' }} srv-power-btn"
+                                data-server-id="{{ srv.id }}"
+                                data-running="{{ '1' if srv.is_running else '0' }}"
+                                onclick="toggleServerPower({{ srv.id }}, this)">
+                            <i class="fa-solid {{ 'fa-stop' if srv.is_running else 'fa-play' }}"></i>
+                            <span>{{ 'Stop' if srv.is_running else 'Start' }}</span>
+                        </button>
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="panel">
+                <div class="panel-body" style="text-align: center; padding: 40px;">
+                    <i class="fa-solid fa-server" style="font-size: 36px; color: var(--text-muted); margin-bottom: 12px;"></i>
+                    <h3 style="margin-bottom: 8px;">No Servers Assigned</h3>
+                    <p class="text-muted">No servers are currently assigned to your account. Contact an administrator to assign servers.</p>
+                </div>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    <script data-cfasync="false">
+        const INITIAL_SERVER_COUNT = {{ servers|length }};
+
+        function toggleSidebar() {
+            const sidebar = document.getElementById('sidebar');
+            const overlay = document.getElementById('mobile-overlay');
+            sidebar.classList.toggle('active');
+            overlay.style.display = sidebar.classList.contains('active') ? 'block' : 'none';
+        }
+
+        function handleCardLinkClick(e, running) {
+            if (!running) {
+                e.preventDefault();
+                alert('Server is stopped. Start it first to open its public website.');
+                return false;
+            }
+            return true;
+        }
+
+        function toggleServerPower(serverId, btn) {
+            const isRunning = btn.dataset.running === '1';
+            const action = isRunning ? 'stop' : 'start';
+            btn.disabled = true;
+            fetch(`/api/${action}?server_id=${serverId}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ server_id: serverId })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (action === 'start' && !data.success && data.message) {
+                    alert(data.message);
+                }
+                refreshServersList();
+            })
+            .finally(() => {
+                btn.disabled = false;
+            });
+        }
+
+        let serversRefreshTimer = null;
+        let stopServersPoll = false;
+
+        function refreshServersList() {
+            if (stopServersPoll || document.hidden) return;
+            fetch('/api/my_servers')
+                .then(res => {
+                    if (res.status === 401 || res.status === 403 || (res.redirected && res.url && res.url.includes('/login')) || !res.ok) {
+                        stopServersPoll = true;
+                        if (serversRefreshTimer) clearInterval(serversRefreshTimer);
+                        window.location.replace(res.url && res.url.includes('/login') ? '/login' : '/');
+                        return null;
+                    }
+                    return res.json();
+                })
+                .then(data => {
+                    if (!data || !data.servers) return;
+                    if (data.servers.length !== INITIAL_SERVER_COUNT) {
+                        window.location.reload();
+                        return;
+                    }
+                    data.servers.forEach(srv => {
+                        const badge = document.querySelector(`.srv-status-badge[data-server-id="${srv.id}"]`);
+                        if (badge) {
+                            badge.className = `badge ${srv.is_running ? 'badge-success' : 'badge-danger'} srv-status-badge`;
+                            badge.innerHTML = `<i class="fa-solid fa-circle" style="font-size: 8px; margin-right: 4px;"></i>${srv.status}`;
+                        }
+                        const card = document.querySelector(`.server-card[data-server-id="${srv.id}"]`);
+                        if (card) {
+                            card.classList.toggle('is-running', srv.is_running);
+                            card.classList.toggle('is-stopped', !srv.is_running);
+                        }
+                        const cpuEl = document.querySelector(`.srv-cpu[data-server-id="${srv.id}"]`);
+                        const memEl = document.querySelector(`.srv-mem[data-server-id="${srv.id}"]`);
+                        const diskEl = document.querySelector(`.srv-disk[data-server-id="${srv.id}"]`);
+                        if (cpuEl) cpuEl.innerText = srv.cpu;
+                        if (memEl) memEl.innerText = srv.mem;
+                        if (diskEl) diskEl.innerText = srv.disk;
+
+                        const powerBtn = document.querySelector(`.srv-power-btn[data-server-id="${srv.id}"]`);
+                        if (powerBtn) {
+                            powerBtn.dataset.running = srv.is_running ? '1' : '0';
+                            powerBtn.className = `btn btn-sm ${srv.is_running ? 'btn-danger' : 'btn-success'} srv-power-btn`;
+                            powerBtn.innerHTML = `<i class="fa-solid ${srv.is_running ? 'fa-stop' : 'fa-play'}"></i> <span>${srv.is_running ? 'Stop' : 'Start'}</span>`;
+                        }
+
+                        const pubLink = document.querySelector(`.srv-public-link[data-server-id="${srv.id}"]`);
+                        if (pubLink) {
+                            pubLink.href = srv.is_running ? (srv.public_url || `/web/${srv.port}/`) : '#';
+                            if (srv.public_url) pubLink.innerText = srv.public_url;
+                            pubLink.classList.toggle('disabled', !srv.is_running);
+                            pubLink.setAttribute('onclick', `return handleCardLinkClick(event, ${srv.is_running ? 'true' : 'false'})`);
+                        }
+                    });
+                })
+                .catch(() => {});
+        }
+
+        serversRefreshTimer = setInterval(refreshServersList, 2500);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && !stopServersPoll) {
+                refreshServersList();
+            }
+        });
+    </script>
+</body>
+
+</html>

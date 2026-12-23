@@ -1,0 +1,11 @@
+[Unit]
+Description=Trivox tenant network restrictions
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/trivox-firewall
+RemainAfterExit=yes
+[Install]
+WantedBy=docker.service

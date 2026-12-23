@@ -1,0 +1,15 @@
+version: 0.2
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+      nodejs: 22
+    commands:
+      - python -m venv /tmp/trivox-ci
+      - /tmp/trivox-ci/bin/python -m pip install --disable-pip-version-check -r requirements.txt
+  build:
+    commands:
+      - bash deploy/build-release.sh
+artifacts:
+  files:
+    - release.json

@@ -1,0 +1,23 @@
+[Unit]
+Description=Trivox control panel
+Requires=docker.service trivox-firewall.service
+After=network-online.target docker.service trivox-firewall.service
+RequiresMountsFor=/srv/trivox
+
+[Service]
+User=trivox
+Group=trivox
+SupplementaryGroups=docker
+WorkingDirectory=/opt/trivox
+EnvironmentFile=/etc/trivox/panel.env
+ExecStart=/opt/trivox/.venv/bin/gunicorn --workers 1 --threads 30 --bind 127.0.0.1:8080 --timeout 120 --access-logfile - --error-logfile - wsgi:app
+# Root-owned script stops only labelled tenant containers; desired state stays in SQLite.
+ExecStopPost=+/usr/local/sbin/trivox-stop-containers
+Restart=on-failure
+RestartSec=5
+UMask=0077
+StandardOutput=append:/var/log/trivox/panel.log
+StandardError=append:/var/log/trivox/panel.log
+
+[Install]
+WantedBy=multi-user.target

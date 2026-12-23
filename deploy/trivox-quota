@@ -1,0 +1,27 @@
+#!/usr/bin/python3
+"""Root-owned sudo helper, restricted to /srv/trivox tenant directories."""
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+if len(sys.argv) != 4 or not all(re.fullmatch(r'[0-9]+', s) for s in (sys.argv[1], sys.argv[3])):
+    raise SystemExit('Expected server-id absolute-workspace disk-MB')
+sid, limit = int(sys.argv[1]), int(sys.argv[3])
+if not 0 < sid < 1000000 or not 16 <= limit <= 100000:
+    raise SystemExit('Quota parameter out of bounds')
+path = Path(sys.argv[2])
+resolved = path.resolve(strict=True)
+if str(path) != str(resolved) or not re.fullmatch(r'[A-Za-z0-9_./ -]+', str(resolved)):
+    raise SystemExit('Unsafe or symlinked workspace')
+if not any(resolved.is_relative_to(Path('/srv/trivox') / d) and resolved != Path('/srv/trivox') / d
+           for d in ('users', 'user_servers')):
+    raise SystemExit('Workspace outside tenant roots')
+mount = subprocess.check_output(['findmnt', '-n', '-o', 'FSTYPE,OPTIONS', '-T', str(resolved)], text=True)
+if not mount.startswith('xfs ') or not any(q in mount for q in ('prjquota', 'pquota')):
+    raise SystemExit('Tenant storage requires XFS mounted with prjquota')
+project = 10000 + sid
+# xfs_quota has its own command parser. Quote paths (including spaces); reject quotes above.
+subprocess.run(['xfs_quota', '-x', '-c', f'project -s -p "{resolved}" {project}', '/srv/trivox'], check=True)
+subprocess.run(['xfs_quota', '-x', '-c', f'limit -p bsoft={limit}m bhard={limit}m {project}', '/srv/trivox'], check=True)

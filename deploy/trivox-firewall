@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+# Dedicated bridge: no inbound host services, no peer traffic or private/metadata egress.
+docker network inspect trivox-tenants >/dev/null 2>&1 || docker network create \
+  --driver bridge --opt com.docker.network.bridge.name=trivox0 \
+  --opt com.docker.network.bridge.enable_icc=false trivox-tenants
+iptables -N TRIVOX-EGRESS 2>/dev/null || true
+iptables -F TRIVOX-EGRESS
+iptables -A TRIVOX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+for cidr in 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8; do
+  iptables -A TRIVOX-EGRESS -d "$cidr" -j REJECT
+done
+iptables -A TRIVOX-EGRESS -j RETURN
+iptables -C DOCKER-USER -i trivox0 -j TRIVOX-EGRESS 2>/dev/null || iptables -I DOCKER-USER 1 -i trivox0 -j TRIVOX-EGRESS
+iptables -C INPUT -i trivox0 -m conntrack --ctstate NEW -j REJECT 2>/dev/null || iptables -I INPUT 1 -i trivox0 -m conntrack --ctstate NEW -j REJECT

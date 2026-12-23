@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+mapfile -t ids < <(docker ps -q --filter label=trivox.managed=true)
+if ((${#ids[@]})); then docker stop --time 10 "${ids[@]}"; fi

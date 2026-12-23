@@ -1,0 +1,7 @@
+ARG BASE_IMAGE=node:22-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e
+FROM ${BASE_IMAGE}
+ARG BASE_IMAGE
+LABEL trivox.base="${BASE_IMAGE}"
+COPY entrypoint.cjs /opt/trivox-entrypoint.cjs
+COPY hosted_node.cjs /opt/hosted_node.cjs
+ENTRYPOINT ["node", "/opt/trivox-entrypoint.cjs"]

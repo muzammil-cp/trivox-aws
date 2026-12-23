@@ -1,0 +1,312 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Trivox GitHub delivery to one existing host in Mumbai. No EC2 or disk lifecycle operations.
+Parameters:
+  ConnectionArn:
+    Type: String
+    AllowedPattern: 'arn:aws:(codeconnections|codestar-connections):ap-south-1:[0-9]{12}:connection/[a-f0-9-]+'
+  Repository:
+    Type: String
+    AllowedPattern: '[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+'
+  InstanceId:
+    Type: AWS::EC2::Instance::Id
+  HostRole:
+    Type: String
+    AllowedPattern: '[a-zA-Z0-9+=,.@_-]+'
+  ReleaseBucket:
+    Type: String
+    AllowedPattern: '[a-z0-9-]{3,63}'
+  RequireApproval:
+    Type: String
+    Default: 'yes'
+    AllowedValues: ['yes', 'no']
+Conditions:
+  Review: !Equals [!Ref RequireApproval, 'yes']
+Resources:
+  Artifacts:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - {Id: ExpireArtifacts, Status: Enabled, ExpirationInDays: 14}
+  Transport:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Artifacts
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt Artifacts.Arn, !Sub '${Artifacts.Arn}/*']
+            Condition:
+              Bool: {'aws:SecureTransport': 'false'}
+  Runtimes:
+    Type: AWS::ECR::Repository
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration: {ScanOnPush: true}
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"Keep 20 recent images","selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":20},"action":{"type":"expire"}}]}
+  PullRuntime:
+    Type: AWS::IAM::Policy
+    Properties:
+      PolicyName: !Sub '${AWS::StackName}-pull'
+      Roles: [!Ref HostRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Action: ecr:GetAuthorizationToken
+            Resource: '*'
+          - Effect: Allow
+            Action: [ecr:BatchCheckLayerAvailability, ecr:GetDownloadUrlForLayer, ecr:BatchGetImage]
+            Resource: !GetAtt Runtimes.Arn
+  Logs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/trivox/${AWS::StackName}/build'
+      RetentionInDays: 7
+  TestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: TestAndPublish
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub '${Artifacts.Arn}/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub 'arn:aws:s3:::${ReleaseBucket}/backups/releases/*'
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action: [ecr:InitiateLayerUpload, ecr:UploadLayerPart, ecr:CompleteLayerUpload, ecr:BatchCheckLayerAvailability, ecr:PutImage, ecr:DescribeImages]
+                Resource: !GetAtt Runtimes.Arn
+  Test:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      ServiceRole: !GetAtt TestRole.Arn
+      TimeoutInMinutes: 30
+      Source: {Type: CODEPIPELINE, BuildSpec: buildspec.yml}
+      Artifacts: {Type: CODEPIPELINE}
+      LogsConfig:
+        CloudWatchLogs: {Status: ENABLED, GroupName: !Ref Logs, StreamName: test}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - {Name: RUNTIME_REPO, Value: !GetAtt Runtimes.RepositoryUri}
+          - {Name: RELEASE_BUCKET, Value: !Ref ReleaseBucket}
+  ApplyRelease:
+    Type: AWS::SSM::Document
+    Properties:
+      DocumentType: Command
+      UpdateMethod: NewVersion
+      Content:
+        schemaVersion: '2.2'
+        description: Apply a checksummed Trivox application release on the configured EC2 host
+        parameters:
+          ReleaseSha:
+            type: String
+            allowedPattern: '^[0-9a-f]{64}$'
+            interpolationType: ENV_VAR
+          PythonSha:
+            type: String
+            allowedPattern: '^sha256:[0-9a-f]{64}$'
+            interpolationType: ENV_VAR
+          NodeSha:
+            type: String
+            allowedPattern: '^sha256:[0-9a-f]{64}$'
+            interpolationType: ENV_VAR
+        mainSteps:
+          - action: aws:runShellScript
+            name: Apply
+            inputs:
+              timeoutSeconds: '1500'
+              runCommand:
+                - set -eu
+                - !Sub >-
+                    /usr/bin/python3.12 /opt/trivox/deploy/update.py
+                    '${ReleaseBucket}' "$SSM_ReleaseSha" '${Runtimes.RepositoryUri}'
+                    "$SSM_PythonSha" "$SSM_NodeSha"
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: codebuild.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: DeploySingleHost
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !GetAtt Logs.Arn
+              - Effect: Allow
+                Action: [s3:GetBucketAcl, s3:GetBucketLocation]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion]
+                Resource: !Sub '${Artifacts.Arn}/*'
+              - Effect: Allow
+                Action: ssm:SendCommand
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:document/${ApplyRelease}'
+                  - !Sub 'arn:aws:ec2:${AWS::Region}:${AWS::AccountId}:instance/${InstanceId}'
+              - Effect: Allow
+                Action: ssm:GetCommandInvocation
+                Resource: '*'
+  Deploy:
+    Type: AWS::CodeBuild::Project
+    Properties:
+      ServiceRole: !GetAtt DeployRole.Arn
+      TimeoutInMinutes: 35
+      Source:
+        Type: CODEPIPELINE
+        BuildSpec: |
+          version: 0.2
+          phases:
+            build:
+              commands:
+                - |
+                  python3 - <<'PY'
+                  import json, os, re, subprocess, time
+                  def ssm(*args):
+                      return json.loads(subprocess.check_output(['aws', 'ssm', *args, '--output', 'json']))
+                  meta = json.load(open('release.json'))
+                  keys = ('ReleaseSha','PythonSha','NodeSha')
+                  for key in keys:
+                      if not re.fullmatch(("" if key == "ReleaseSha" else "sha256:")+"[a-f0-9]{64}",meta[key]):
+                          raise SystemExit("Invalid release metadata")
+                  target = os.environ['TARGET_ID']
+                  response = ssm('send-command','--document-name',os.environ['UPDATE_DOCUMENT'],
+                                 '--instance-ids',target,'--timeout-seconds','120',
+                                 '--parameters',json.dumps({k:[meta[k]] for k in keys}))
+                  command = response['Command']['CommandId']
+                  print("SSM command",command,"release",meta['ReleaseSha'],flush=True)
+                  for _ in range(340):
+                      time.sleep(5)
+                      try:
+                          run = ssm('get-command-invocation','--command-id',command,'--instance-id',target)
+                      except subprocess.CalledProcessError:
+                          if _ < 5: continue
+                          raise
+                      if run['Status'] in ('InProgress','Pending','Delayed','Cancelling'): continue
+                      print(run['Status'],run.get('StandardOutputContent','')[-1500:])
+                      if run['Status'] != 'Success': raise SystemExit("Review the SSM command and host health")
+                      break
+                  else: raise SystemExit("SSM timeout. Inspect host before retrying.")
+                  PY
+      Artifacts: {Type: CODEPIPELINE}
+      LogsConfig:
+        CloudWatchLogs: {Status: ENABLED, GroupName: !Ref Logs, StreamName: deploy}
+      Environment:
+        Type: LINUX_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/standard:7.0
+        PrivilegedMode: false
+        EnvironmentVariables:
+          - {Name: TARGET_ID, Value: !Ref InstanceId}
+          - {Name: UPDATE_DOCUMENT, Value: !Ref ApplyRelease}
+  PipelineRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: codepipeline.amazonaws.com}, Action: 'sts:AssumeRole'}
+      Policies:
+        - PolicyName: RunDelivery
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codeconnections:UseConnection, codestar-connections:UseConnection]
+                Resource: !Ref ConnectionArn
+              - Effect: Allow
+                Action: [s3:GetBucketLocation, s3:GetBucketVersioning, s3:GetBucketAcl]
+                Resource: !GetAtt Artifacts.Arn
+              - Effect: Allow
+                Action: [s3:GetObject, s3:GetObjectVersion, s3:PutObject]
+                Resource: !Sub '${Artifacts.Arn}/*'
+              - Effect: Allow
+                Action: [codebuild:StartBuild, codebuild:BatchGetBuilds]
+                Resource: [!GetAtt Test.Arn, !GetAtt Deploy.Arn]
+  Delivery:
+    Type: AWS::CodePipeline::Pipeline
+    DependsOn: [PullRuntime, Transport]
+    Properties:
+      PipelineType: V2
+      ExecutionMode: QUEUED
+      RoleArn: !GetAtt PipelineRole.Arn
+      ArtifactStore: {Type: S3, Location: !Ref Artifacts}
+      Stages:
+        - Name: Source
+          Actions:
+            - Name: Main
+              ActionTypeId: {Category: Source, Owner: AWS, Provider: CodeStarSourceConnection, Version: '1'}
+              Configuration:
+                ConnectionArn: !Ref ConnectionArn
+                FullRepositoryId: !Ref Repository
+                BranchName: main
+                DetectChanges: 'true'
+                OutputArtifactFormat: CODE_ZIP
+              OutputArtifacts: [{Name: Code}]
+        - Name: Validate
+          Actions:
+            - Name: TestsAndImages
+              ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: '1'}
+              Configuration: {ProjectName: !Ref Test}
+              InputArtifacts: [{Name: Code}]
+              OutputArtifacts: [{Name: Release}]
+        - !If
+          - Review
+          - Name: Review
+            Actions:
+              - Name: ApproveUpdate
+                ActionTypeId: {Category: Approval, Owner: AWS, Provider: Manual, Version: '1'}
+                Configuration: {CustomData: 'Check the commit, backup status, tests and agreed downtime before release.'}
+          - !Ref AWS::NoValue
+        - Name: UpdateHost
+          Actions:
+            - Name: Apply
+              ActionTypeId: {Category: Build, Owner: AWS, Provider: CodeBuild, Version: '1'}
+              Configuration: {ProjectName: !Ref Deploy}
+              InputArtifacts: [{Name: Release}]
+Outputs:
+  Pipeline: {Value: !Ref Delivery}
+  RuntimeRepository: {Value: !GetAtt Runtimes.RepositoryUri}
+  ArtifactsBucket: {Value: !Ref Artifacts}
+  DeploymentDocument: {Value: !Ref ApplyRelease}

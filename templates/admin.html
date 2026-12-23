@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Panel - Trivox Control</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
+    <link rel="shortcut icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
+    <!-- FontAwesome for icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+<meta name="csrf-token" content="{{ csrf_token() }}">
+    <script data-cfasync="false" src="{{ url_for('static', filename='js/security.js') }}"></script>
+</head>
+
+<body class="dashboard-body">
+    <div id="mobile-overlay" onclick="toggleSidebar()" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:999;"></div>
+
+    <div class="sidebar" id="sidebar">
+        <div class="brand">
+            <img src="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}" alt="Trivox Logo" class="brand-logo">
+            <span>Trivox</span>
+        </div>
+        <nav class="nav-menu">
+            <a href="{{ url_for('admin') }}" class="nav-item active"><i class="fa-solid fa-users-cog"></i> <span>User Management</span></a>
+            <a href="{{ url_for('dashboard_view') }}" class="nav-item"><i class="fa-solid fa-terminal"></i> <span>My Dashboard</span></a>
+            <a href="{{ url_for('logout') }}" class="nav-item text-danger"><i class="fa-solid fa-right-from-bracket"></i> <span>Logout</span></a>
+        </nav>
+    </div>
+
+    <div class="main-content">
+        <header class="topbar">
+            <div class="topbar-left">
+                <button class="mobile-toggle" onclick="toggleSidebar()"><i class="fa-solid fa-bars"></i></button>
+                <h2>Admin Management</h2>
+            </div>
+            <div class="user-info">Admin: <span class="badge badge-primary">{{ username }}</span></div>
+        </header>
+
+        <div class="content-wrapper">
+            {% with messages = get_flashed_messages(with_categories=true) %}
+                {% if messages %}
+                    {% for category, message in messages %}
+                        <div class="{{ 'alert-success' if category == 'success' else 'alert-error' }}">{{ message }}</div>
+                    {% endfor %}
+                {% endif %}
+            {% endwith %}
+
+            <div class="grid-layout">
+                <div class="admin-sidebar-panels">
+                    <!-- Create User Form -->
+                    <div class="panel">
+                        <div class="panel-header">
+                            <h3><i class="fa-solid fa-user-plus"></i> Create New User</h3>
+                        </div>
+                        <div class="panel-body">
+                            <form method="POST" action="{{ url_for('create_user') }}">
+                                <div class="form-group">
+                                    <label for="username">Username</label>
+                                    <input type="text" id="username" name="username" required class="form-control">
+                                </div>
+                                <div class="form-group">
+                                    <label for="password">Password</label>
+                                    <input type="password" id="password" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required class="form-control">
+                                </div>
+                                <div class="form-row">
+                                    <div class="form-group half">
+                                        <label for="cpu">CPU Limit (%)</label>
+                                        <input type="number" id="cpu" name="cpu" value="100" class="form-control">
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="mem">Mem Limit (MB)</label>
+                                        <input type="number" id="mem" name="mem" value="512" class="form-control">
+                                    </div>
+                                </div>
+                                <div class="form-row">
+                                    <div class="form-group half">
+                                        <label for="disk">Disk Limit (MB)</label>
+                                        <input type="number" id="disk" name="disk" value="200" class="form-control">
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="port">Port Number</label>
+                                        <input type="number" id="port" name="port" min="1024" max="65535" placeholder="Leave blank for auto" class="form-control">
+                                    </div>
+                                </div>
+                                <div class="form-row">
+                                    <div class="form-group half">
+                                        <label for="create-runtime-type">Runtime</label>
+                                        <select id="create-runtime-type" name="runtime_type" class="form-control">
+                                            {% for rt_key, rt_label, rt_icon in runtime_choices %}
+                                            <option value="{{ rt_key }}" {{ 'selected' if rt_key == 'python' }}>{{ rt_label }}</option>
+                                            {% endfor %}
+                                        </select>
+                                    </div>
+                                    <div class="form-group half">
+                                        <label for="create-max-servers">Assigned Servers</label>
+                                        <input type="number" id="create-max-servers" name="max_servers" value="1" min="1" max="50" class="form-control">
+                                    </div>
+                                </div>
+                                <div class="form-group">
+                                    <label class="checkbox-inline-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                                        <input type="checkbox" name="runtime_locked" value="1" style="width: auto;">
+                                        <span>Lock Runtime Option (Prevent user changing language)</span>
+                                    </label>
+                                </div>
+                                <p class="text-muted small" style="margin-top: -10px; margin-bottom: 15px;">Leave Port blank to auto-assign free 4+ digit ports. Additional servers get auto-assigned ports.</p>
+                                <button type="submit" class="btn btn-primary"><i class="fa-solid fa-plus"></i> Create User</button>
+                            </form>
+                        </div>
+                    </div>
+
+                    <!-- Blocked Ports Management -->
+                    <div class="panel">
+                        <div class="panel-header">
+                            <h3><i class="fa-solid fa-ban"></i> Blocked Ports</h3>
+                        </div>
+                        <div class="panel-body">
+                            <form method="POST" action="{{ url_for('block_port') }}">
+                                <div class="form-group">
+                                    <label for="block-port-input">Block Port Number</label>
+                                    <div class="port-input-group">
+                                        <input type="number" id="block-port-input" name="port" min="1" max="65535" required placeholder="e.g. 8080" class="form-control">
+                                        <button type="submit" class="btn btn-danger btn-sm" style="white-space: nowrap;"><i class="fa-solid fa-ban"></i> Block</button>
+                                    </div>
+                                    <p class="text-muted small">Added ports cannot be used by any user.</p>
+                                </div>
+                            </form>
+                            <div class="blocked-ports-list">
+                                {% if blocked_ports %}
+                                    {% for bport in blocked_ports %}
+                                    <div class="blocked-port-chip">
+                                        <span><i class="fa-solid fa-lock"></i> {{ bport }}</span>
+                                        <form method="POST" action="{{ url_for('unblock_port', port=bport) }}" style="display:inline;">
+                                            <button type="submit" class="chip-remove-btn" title="Unblock Port {{ bport }}">
+                                                <i class="fa-solid fa-xmark"></i>
+                                            </button>
+                                        </form>
+                                    </div>
+                                    {% endfor %}
+                                {% else %}
+                                    <p class="text-muted small">No blocked ports added.</p>
+                                {% endif %}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- User List -->
+                <div class="panel list-panel">
+                    <div class="panel-header" style="display: flex; justify-content: space-between; align-items: center;">
+                        <h3><i class="fa-solid fa-users"></i> Managed Users</h3>
+                        <div class="header-settings">
+                            <span class="setting-label">Auto-Stop:</span>
+                            <label class="switch small">
+                                <input type="checkbox" id="auto-stop-toggle" onchange="toggleAutoStop()">
+                                <span class="slider round"></span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="panel-body">
+                        <div class="table-container">
+                            <table class="data-table admin-users-table">
+                                <thead>
+                                    <tr>
+                                        <th>ID</th>
+                                        <th>User / Server</th>
+                                        <th>Runtime & Lock</th>
+                                        <th>Port</th>
+                                        <th>Limits</th>
+                                        <th>Status</th>
+                                        <th>Actions</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {% for user in users %}
+                                    {% set user_srvs = user_servers_map.get(user.id, []) %}
+                                    <tr class="user-header-row {{ 'suspended-row' if user.is_suspended }}">
+                                        <td>{{ user.id }}</td>
+                                        <td>
+                                            <strong>{{ user.username }}</strong>
+                                            {% if user.is_admin %}
+                                            <span class="badge badge-primary" style="font-size: 10px; margin-left: 4px;">Admin</span>
+                                            {% else %}
+                                            <span class="badge badge-info" style="font-size: 10px; margin-left: 4px;">User</span>
+                                            {% endif %}
+                                            {% if user_srvs %}
+                                            <span class="badge badge-info" style="font-size: 10px; margin-left: 2px;">{{ (user.runtime_type or 'python')|upper }}</span>
+                                            {% if user.runtime_locked %}
+                                            <span class="badge badge-danger" style="font-size: 10px; margin-left: 2px;" title="Primary Runtime Locked"><i class="fa-solid fa-lock"></i></span>
+                                            {% endif %}
+                                            {% endif %}
+                                        </td>
+                                        <td colspan="3">
+                                            <form action="{{ url_for('update_max_servers', user_id=user.id) }}" method="POST" class="inline-form quota-edit-form">
+                                                <div class="quota-edit-row">
+                                                    <span class="text-muted small">Assigned Servers:</span>
+                                                    <input type="number" name="max_servers" value="{{ user.max_servers if user.max_servers is not none else 1 }}" min="1" max="50"
+                                                           class="admin-quota-input" data-user-id="{{ user.id }}"
+                                                           oninput="this.dataset.dirty='1'" title="How many servers assigned to {{ user.username }}">
+                                                    <button type="submit" name="action" value="save" class="btn btn-sm btn-primary" title="Set Server Count">
+                                                        <i class="fa-solid fa-save"></i> Set
+                                                    </button>
+                                                    <button type="submit" name="action" value="add_one" class="btn btn-sm btn-success" title="Assign +1 New Server">
+                                                        <i class="fa-solid fa-plus"></i> Add Server
+                                                    </button>
+                                                    <span class="text-muted small">({{ user_srvs|length }} active)</span>
+                                                </div>
+                                            </form>
+                                        </td>
+                                        <td>
+                                            {% if user.is_suspended %}
+                                            <span class="badge badge-danger">Suspended</span>
+                                            {% elif statuses[user.username] == 'Running' %}
+                                            <span class="badge badge-success">Running ({{ user_running_counts.get(user.id, 0) }}/{{ user_srvs|length }})</span>
+                                            {% else %}
+                                            <span class="badge badge-danger">Stopped (0/{{ user_srvs|length }})</span>
+                                            {% endif %}
+                                        </td>
+                                        <td class="actions">
+                                            <div class="admin-actions-cell">
+                                                <a href="{{ url_for('toggle_suspend', user_id=user.id) }}"
+                                                   class="btn btn-sm {{ 'btn-success' if user.is_suspended else 'btn-warning' }}"
+                                                   title="{{ 'Unsuspend User' if user.is_suspended else 'Suspend User' }}">
+                                                    <i class="fa-solid {{ 'fa-user-check' if user.is_suspended else 'fa-user-slash' }}"></i>
+                                                </a>
+                                                {% if statuses[user.username] == 'Running' %}
+                                                <a href="{{ url_for('stop_user', username=user.username) }}"
+                                                   class="btn btn-sm btn-danger" title="Stop All Servers for User">
+                                                    <i class="fa-solid fa-stop"></i>
+                                                </a>
+                                                {% endif %}
+                                                {% if not user.is_admin %}
+                                                <a href="{{ url_for('delete_user', user_id=user.id) }}"
+                                                   class="btn btn-sm btn-danger"
+                                                   onclick="return confirm('Delete user {{ user.username }} and ALL their servers & files?')"
+                                                   title="Delete User">
+                                                    <i class="fa-solid fa-trash"></i>
+                                                </a>
+                                                {% endif %}
+                                            </div>
+                                        </td>
+                                    </tr>
+
+                                    {% for srv in user_srvs %}
+                                    {% set srv_running = server_statuses.get(srv.id) == 'Running' %}
+                                    <tr class="server-subrow {{ 'suspended-row' if user.is_suspended }}" data-server-id="{{ srv.id }}">
+                                        <td><span class="text-muted small">#{{ srv.id }}</span></td>
+                                        <td>
+                                            <span class="server-indent-badge"><i class="fa-solid fa-server"></i> {{ srv.name }}</span>
+                                            <span class="badge badge-info" style="font-size: 10px; margin-left: 4px;">{{ (srv.runtime_type or 'python')|upper }}</span>
+                                            {% if srv.runtime_locked %}
+                                            <span class="badge badge-danger" style="font-size: 10px; margin-left: 2px;" title="Language Locked"><i class="fa-solid fa-lock"></i></span>
+                                            {% endif %}
+                                        </td>
+                                        <td>
+                                            <form action="{{ url_for('update_user_runtime', user_id=user.id) }}" method="POST" class="inline-form">
+                                                <input type="hidden" name="server_id" value="{{ srv.id }}">
+                                                <div class="runtime-edit">
+                                                    <select name="runtime_type" class="admin-runtime-select" data-user-id="{{ user.id }}" data-server-id="{{ srv.id }}"
+                                                            onchange="this.dataset.dirty='1'" title="{{ srv.name }} Runtime">
+                                                        {% for rt_key, rt_label, rt_icon in runtime_choices %}
+                                                        <option value="{{ rt_key }}" {{ 'selected' if (srv.runtime_type or 'python') == rt_key }}>{{ rt_label }}</option>
+                                                        {% endfor %}
+                                                    </select>
+                                                    <button type="submit" name="action" value="save" class="btn-icon" title="Save Runtime">
+                                                        <i class="fa-solid fa-save"></i>
+                                                    </button>
+                                                    <button type="submit" name="action" value="toggle_lock"
+                                                            class="btn btn-sm {{ 'btn-danger' if srv.runtime_locked else 'btn-secondary' }}"
+                                                            title="{{ 'Language Locked (Click to Unlock)' if srv.runtime_locked else 'Language Unlocked (Click to Lock)' }}">
+                                                        <i class="fa-solid {{ 'fa-lock' if srv.runtime_locked else 'fa-lock-open' }}"></i>
+                                                    </button>
+                                                </div>
+                                            </form>
+                                        </td>
+                                        <td>
+                                            <form action="{{ url_for('update_user_port', user_id=user.id) }}" method="POST" class="inline-form">
+                                                <input type="hidden" name="server_id" value="{{ srv.id }}">
+                                                <div class="port-edit">
+                                                    <input type="number" name="port" value="{{ srv.port }}" min="1024" max="65535" required
+                                                           class="admin-port-input" data-user-id="{{ user.id }}" data-server-id="{{ srv.id }}"
+                                                           oninput="this.dataset.dirty='1'" title="Port Number (1024 - 65535)">
+                                                    <button type="submit" class="btn-icon" title="Save Port"><i class="fa-solid fa-save"></i></button>
+                                                    <a href="{{ site_url(srv.port) }}" target="_blank" rel="noopener noreferrer" class="btn-icon admin-port-link" data-user-id="{{ user.id }}" data-server-id="{{ srv.id }}" title="Open {{ site_url(srv.port) }}"><i class="fa-solid fa-up-right-from-square"></i></a>
+                                                </div>
+                                            </form>
+                                        </td>
+                                        <td>
+                                            <form action="{{ url_for('update_limits', user_id=user.id) }}" method="POST" class="inline-form">
+                                                <input type="hidden" name="server_id" value="{{ srv.id }}">
+                                                <div class="limit-edit limit-edit-compact">
+                                                    <label class="lim-pill" title="CPU Limit (%)"><span>CPU</span><input type="number" name="cpu" value="{{ srv.cpu_limit }}"></label>
+                                                    <label class="lim-pill" title="Memory Limit (MB)"><span>RAM</span><input type="number" name="mem" value="{{ srv.mem_limit }}"></label>
+                                                    <label class="lim-pill" title="Disk Limit (MB)"><span>DSK</span><input type="number" name="disk" value="{{ srv.disk_limit }}"></label>
+                                                    <button type="submit" class="btn-icon" title="Save Limits"><i class="fa-solid fa-save"></i></button>
+                                                </div>
+                                            </form>
+                                        </td>
+                                        <td>
+                                            {% if srv_running %}
+                                            <span class="badge badge-success server-status-badge" data-server-id="{{ srv.id }}">Running</span>
+                                            {% else %}
+                                            <span class="badge badge-danger server-status-badge" data-server-id="{{ srv.id }}">Stopped</span>
+                                            {% endif %}
+                                            <div class="user-usage-mini server-usage-mini" data-username="{{ user.username }}" data-server-id="{{ srv.id }}">CPU: - | RAM: - | Disk: -</div>
+                                        </td>
+                                        <td class="actions">
+                                            <div class="admin-actions-cell">
+                                                {% if srv_running %}
+                                                <a href="{{ url_for('admin_stop_server', server_id=srv.id) }}"
+                                                   class="btn btn-sm btn-danger" title="Stop {{ srv.name }}">
+                                                    <i class="fa-solid fa-stop"></i>
+                                                </a>
+                                                <a href="{{ url_for('admin_restart_server', server_id=srv.id) }}"
+                                                   class="btn btn-sm btn-info" title="Restart {{ srv.name }}">
+                                                    <i class="fa-solid fa-rotate-right"></i>
+                                                </a>
+                                                {% else %}
+                                                <a href="{{ url_for('admin_start_server', server_id=srv.id) }}"
+                                                   class="btn btn-sm btn-success" title="Start {{ srv.name }}">
+                                                    <i class="fa-solid fa-play"></i>
+                                                </a>
+                                                {% endif %}
+                                                <a href="{{ url_for('admin_delete_server', server_id=srv.id) }}"
+                                                   class="btn btn-sm btn-danger"
+                                                   onclick="return confirm('Delete {{ srv.name }} (#{{ srv.id }}) from {{ user.username }}? All files inside this server will be deleted.')"
+                                                   title="Delete Server {{ srv.name }}">
+                                                    <i class="fa-solid fa-trash-can"></i>
+                                                </a>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                    {% endfor %}
+                                    {% endfor %}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script data-cfasync="false">
+        function toggleSidebar() {
+            const sidebar = document.getElementById('sidebar');
+            const overlay = document.getElementById('mobile-overlay');
+            sidebar.classList.toggle('active');
+            overlay.style.display = sidebar.classList.contains('active') ? 'block' : 'none';
+        }
+
+        function loadSettings() {
+            fetch('/admin/settings')
+                .then(res => {
+                    if (res.redirected || res.status === 401 || res.status === 403 || !res.ok) {
+                        haltAdminPollers(res);
+                        return null;
+                    }
+                    return res.json();
+                })
+                .then(data => {
+                    if (!data) return;
+                    document.getElementById('auto-stop-toggle').checked = data.auto_stop_enabled;
+                })
+                .catch(() => {});
+        }
+
+        function toggleAutoStop() {
+            fetch('/admin/toggle_auto_stop', { method: 'POST' })
+                .then(res => res.json())
+                .then(data => {
+                    if (!data.success) {
+                        alert('Failed to update setting');
+                        loadSettings(); // Reset to current state
+                    }
+                });
+        }
+
+        let adminPortsTimer = null;
+        let adminStatsTimer = null;
+        let stopAdminPollers = false;
+
+        function haltAdminPollers(res) {
+            stopAdminPollers = true;
+            if (adminPortsTimer) clearInterval(adminPortsTimer);
+            if (adminStatsTimer) clearInterval(adminStatsTimer);
+            if (res && res.redirected && res.url && res.url.includes('/login')) {
+                window.location.replace('/login');
+            } else {
+                window.location.replace('/');
+            }
+        }
+
+        function syncUsersPorts() {
+            if (stopAdminPollers || document.hidden) return;
+            fetch('/admin/users_ports')
+                .then(res => {
+                    if (res.redirected || res.status === 401 || res.status === 403 || !res.ok) {
+                        haltAdminPollers(res);
+                        return null;
+                    }
+                    return res.json();
+                })
+                .then(data => {
+                    if (!data) return;
+                    if (data.users) {
+                        data.users.forEach(u => {
+                            const qInput = document.querySelector(`.admin-quota-input[data-user-id="${u.id}"]`);
+                            if (qInput && qInput.dataset.dirty !== '1' && document.activeElement !== qInput) {
+                                if (u.max_servers !== null && u.max_servers !== undefined) {
+                                    qInput.value = u.max_servers;
+                                }
+                            }
+                        });
+                    }
+                    if (data.servers) {
+                        data.servers.forEach(s => {
+                            const input = document.querySelector(`.admin-port-input[data-server-id="${s.id}"]`);
+                            if (input && input.dataset.dirty !== '1' && document.activeElement !== input) {
+                                if (s.port !== null && s.port !== undefined) {
+                                    input.value = s.port;
+                                }
+                            }
+                            const link = document.querySelector(`.admin-port-link[data-server-id="${s.id}"]`);
+                            if (link && s.port !== null && s.port !== undefined) {
+                                link.href = s.public_url;
+                                link.title = `Open ${s.public_url}`;
+                            }
+                            const rtSelect = document.querySelector(`.admin-runtime-select[data-server-id="${s.id}"]`);
+                            if (rtSelect && rtSelect.dataset.dirty !== '1' && document.activeElement !== rtSelect) {
+                                if (s.runtime_type) {
+                                    rtSelect.value = s.runtime_type;
+                                }
+                            }
+                            const stBadge = document.querySelector(`.server-status-badge[data-server-id="${s.id}"]`);
+                            if (stBadge && s.status) {
+                                stBadge.innerText = s.status;
+                                stBadge.className = `badge ${s.status === 'Running' ? 'badge-success' : 'badge-danger'} server-status-badge`;
+                            }
+                        });
+                    }
+                })
+                .catch(() => {});
+        }
+
+        function syncAdminStats() {
+            if (stopAdminPollers || document.hidden) return;
+            fetch('/admin/stats')
+                .then(res => {
+                    if (res.redirected || res.status === 401 || res.status === 403 || !res.ok) {
+                        haltAdminPollers(res);
+                        return null;
+                    }
+                    return res.json();
+                })
+                .then(data => {
+                    if (!data) return;
+                    const srvStats = data.server_stats || {};
+                    Object.keys(srvStats).forEach(sid => {
+                        const s = srvStats[sid];
+                        const el = document.querySelector(`.server-usage-mini[data-server-id="${sid}"]`);
+                        if (el && s) {
+                            el.innerText = `CPU: ${s.cpu} | RAM: ${s.mem} | Disk: ${s.disk}`;
+                        }
+                    });
+                })
+                .catch(() => {});
+        }
+
+        // Load settings on page load
+        loadSettings();
+        syncAdminStats();
+        adminPortsTimer = setInterval(syncUsersPorts, 3000);
+        adminStatsTimer = setInterval(syncAdminStats, 2000);
+        document.addEventListener('visibilitychange', () => {
+            if (!document.hidden && !stopAdminPollers) {
+                syncUsersPorts();
+                syncAdminStats();
+            }
+        });
+    </script>
+</body>
+
+</html>

@@ -1,0 +1,6 @@
+flask
+flask-socketio
+psutil
+werkzeug
+simple-websocket
+gunicorn; sys_platform != 'win32'

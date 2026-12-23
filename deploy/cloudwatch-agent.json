@@ -1,0 +1,16 @@
+{
+  "agent": {"metrics_collection_interval": 60, "run_as_user": "root"},
+  "metrics": {
+    "namespace": "TrivoxHost",
+    "append_dimensions": {"InstanceId": "${aws:InstanceId}"},
+    "aggregation_dimensions": [["InstanceId"]],
+    "metrics_collected": {
+      "mem": {"measurement": ["mem_used_percent"]},
+      "disk": {"measurement": ["used_percent"], "resources": ["/srv/trivox"], "drop_device": true}
+    }
+  },
+  "logs": {"logs_collected": {"files": {"collect_list": [
+    {"file_path": "/var/log/trivox/panel.log", "log_group_name": "REPLACE_LOG_GROUP", "log_stream_name": "{instance_id}/panel"},
+    {"file_path": "/var/log/trivox/backup.log", "log_group_name": "REPLACE_LOG_GROUP", "log_stream_name": "{instance_id}/backup"}
+  ]}}}
+}
