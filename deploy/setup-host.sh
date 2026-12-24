@@ -23,7 +23,8 @@ docker build --pull -f deploy/containers/Dockerfile.python -t trivox-python:caps
 docker build --pull -f deploy/containers/Dockerfile.node -t trivox-node:capstone deploy/containers
 /opt/trivox/.venv/bin/python deploy/verify_images.py
 systemctl daemon-reload
-systemctl enable --now trivox-firewall
+systemctl enable trivox-firewall
+systemctl restart trivox-firewall
 cat >/etc/logrotate.d/trivox <<'EOF'
 /var/log/trivox/*.log {
     daily

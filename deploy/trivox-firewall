@@ -7,6 +7,12 @@ docker network inspect trivox-tenants >/dev/null 2>&1 || docker network create \
 iptables -N TRIVOX-EGRESS 2>/dev/null || true
 iptables -F TRIVOX-EGRESS
 iptables -A TRIVOX-EGRESS -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+# AmazonProvidedDNS for the stack's 10.42.0.0/16 VPC and its link-local alias.
+for resolver in 10.42.0.2 169.254.169.253; do
+  for protocol in udp tcp; do
+    iptables -A TRIVOX-EGRESS -d "$resolver" -p "$protocol" --dport 53 -j RETURN
+  done
+done
 for cidr in 169.254.0.0/16 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 127.0.0.0/8; do
   iptables -A TRIVOX-EGRESS -d "$cidr" -j REJECT
 done

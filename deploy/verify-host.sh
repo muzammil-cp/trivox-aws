@@ -11,6 +11,14 @@ iptables -C INPUT -i trivox0 -m conntrack --ctstate NEW -j REJECT
 iptables -S TRIVOX-EGRESS
 docker network inspect --format '{{json .Options}}' trivox-tenants
 /opt/trivox/.venv/bin/python /opt/trivox/deploy/verify_images.py --running
+docker run --rm --network trivox-tenants --read-only --user 65534:65534 \
+  --cap-drop ALL --entrypoint python trivox-python:capstone -c '
+import socket, urllib.request
+for host in ("pypi.org", "files.pythonhosted.org"):
+    socket.getaddrinfo(host, 443, socket.AF_INET)
+    print(host, "DNS OK", flush=True)
+with urllib.request.urlopen("https://pypi.org/simple/flask/", timeout=10) as response:
+    print("Flask index HTTPS", response.status)'
 curl --max-time 10 -fsS -H 'Host: trivoxgaming-host.indevs.in' http://127.0.0.1:8080/healthz | grep '"ok"'
 curl --max-time 15 -fsS https://trivoxgaming-host.indevs.in/healthz | grep '"ok"'
 # Check the deployed dashboard against the release and the JavaScript served by Gunicorn.

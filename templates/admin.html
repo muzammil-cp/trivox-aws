@@ -13,6 +13,20 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
 <meta name="csrf-token" content="{{ csrf_token() }}">
     <script data-cfasync="false" src="{{ url_for('static', filename='js/security.js') }}"></script>
+    <style>
+        .password-field { position: relative; }
+        .password-field input.form-control { padding-right: 46px; width: 100%; box-sizing: border-box; margin: 0; }
+        .password-eye {
+            position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+            width: 36px; height: 34px; border: none; border-radius: 8px;
+            background: transparent; color: var(--text-muted); cursor: pointer;
+            font-size: 16px; transition: background .15s, color .15s;
+        }
+        .password-eye:hover, .password-eye:focus-visible, .password-eye[aria-label="Hide password"] {
+            color: #93c5fd; background: rgba(96,165,250,.14);
+        }
+        .password-field input::-ms-reveal { display: none; }
+    </style>
 </head>
 
 <body class="dashboard-body">
@@ -63,8 +77,12 @@
                                 </div>
                                 <div class="form-group">
                                     <label for="password">Password</label>
-                                    <input type="password" id="password" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required class="form-control">
-                                    <button type="button" class="btn btn-sm btn-secondary" data-password-toggle aria-controls="password">Show password</button>
+                                    <div class="password-field">
+                                        <input type="password" id="password" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required class="form-control">
+                                        <button type="button" class="password-eye" data-password-toggle aria-controls="password" aria-label="Show password" title="Show password">
+                                            <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                                        </button>
+                                    </div>
                                 </div>
                                 <div class="form-row">
                                     <div class="form-group half">
@@ -190,8 +208,12 @@
                                                 <form method="post" action="{{ url_for('reset_user_password', user_id=user.id) }}">
                                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                                     <label for="pw-{{ user.id }}">New password for {{ user.username }}</label>
-                                                    <input class="form-control" type="password" id="pw-{{ user.id }}" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required>
-                                                    <button type="button" class="btn btn-sm btn-secondary" data-password-toggle aria-controls="pw-{{ user.id }}">Show password</button>
+                                                    <div class="password-field">
+                                                        <input class="form-control" type="password" id="pw-{{ user.id }}" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required>
+                                                        <button type="button" class="password-eye" data-password-toggle aria-controls="pw-{{ user.id }}" aria-label="Show password" title="Show password">
+                                                            <i class="fa-solid fa-eye" aria-hidden="true"></i>
+                                                        </button>
+                                                    </div>
                                                     <button type="submit" class="btn btn-sm btn-primary">Save password</button>
                                                 </form>
                                             </details>
@@ -359,7 +381,9 @@
             button.addEventListener('click', () => {
                 const show = field.type === 'password';
                 field.type = show ? 'text' : 'password';
-                button.textContent = show ? 'Hide password' : 'Show password';
+                button.querySelector('i').className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+                button.title = show ? 'Hide password' : 'Show password';
+                button.setAttribute('aria-label', button.title);
             });
         });
         function toggleSidebar() {
