@@ -100,6 +100,8 @@ def restore(archive_path, destination):
                 raise ValueError('Cannot rebase workspace path')
             db.execute('UPDATE servers SET server_dir=?,is_running=0 WHERE id=?',
                        (str(destination / relative), sid))
+        if 'resume_on_boot' in {r[1] for r in db.execute('PRAGMA table_info(servers)')}:
+            db.execute('UPDATE servers SET resume_on_boot=0')
         db.execute('UPDATE users SET is_running=0')
         db.commit()
     print('Restore verified; all workloads are stopped. Reapply ownership and quotas before use.')

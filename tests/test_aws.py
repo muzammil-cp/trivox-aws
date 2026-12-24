@@ -105,17 +105,17 @@ class BackupTests(unittest.TestCase):
             workspace = data / 'users/alice'; workspace.mkdir(parents=True)
             (workspace / 'main.py').write_text('print(42)')
             with sqlite3.connect(data / 'database.db') as db:
-                db.execute('CREATE TABLE servers(id INTEGER,server_dir TEXT,is_running INTEGER)')
+                db.execute('CREATE TABLE servers(id INTEGER,server_dir TEXT,is_running INTEGER,resume_on_boot INTEGER)')
                 db.execute('CREATE TABLE users(is_running INTEGER)')
-                db.execute('INSERT INTO servers VALUES(1,?,1)', (str(workspace),))
+                db.execute('INSERT INTO servers VALUES(1,?,1,1)', (str(workspace),))
                 db.execute('INSERT INTO users VALUES(1)')
             db.close()
             archive = base / 'backup.tar.gz'; create(data, archive)
             target = base / 'restore'; restore(archive, target)
             self.assertEqual((target / 'users/alice/main.py').read_text(), 'print(42)')
             with sqlite3.connect(target / 'database.db') as db:
-                self.assertEqual(db.execute('SELECT server_dir,is_running FROM servers').fetchone(),
-                                 (str(target / 'users/alice'), 0))
+                self.assertEqual(db.execute('SELECT server_dir,is_running,resume_on_boot FROM servers').fetchone(),
+                                 (str(target / 'users/alice'), 0, 0))
             db.close()
             with self.assertRaises(ValueError): restore(archive, target)
 
@@ -160,6 +160,43 @@ class PanelTests(unittest.TestCase):
         client = self.panel.app.test_client()
         self.assertIn(b'csrf-token', client.get('/login').data)
         self.assertEqual(client.post('/login', data={'username':'alice','password':'x'}).status_code,403)
+
+    def test_recovery_retries_and_honors_stop_and_suspension(self):
+        panel = self.panel
+        manager = panel.proc_manager
+        attempts = []
+        live = set()
+
+        def launch(conf):
+            sid = conf['id']
+            attempts.append(sid)
+            if len(attempts) == 1:
+                raise RuntimeError('Docker temporarily unavailable')
+            live.add(sid)
+            return True, 'started'
+
+        def pause(seconds):
+            if seconds == 3:
+                manager.stop(2)
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(panel, 'DB_PATH', str(Path(folder)/'test.db')):
+            panel.init_db()
+            with panel.connect_db() as db:
+                for sid in range(1, 5):
+                    db.execute('INSERT INTO users(id,username,password,is_suspended) VALUES(?,?,?,?)',
+                               (sid, str(sid), 'unused', int(sid == 3)))
+                    db.execute('INSERT INTO servers(id,user_id,name,server_dir,resume_on_boot) VALUES(?,?,?,?,?)',
+                               (sid, sid, 'site', folder, int(sid != 4)))
+            db.close()
+            with patch.object(panel, 'DOCKER_MODE', True), patch.object(panel.docker_runtime, 'stop'), \
+                    patch.object(panel, 'kill_user_python_processes'), patch.object(panel.time, 'sleep', pause), \
+                    patch.object(manager, '_start_locked', launch), \
+                    patch.object(manager, 'get_status', lambda sid: 'Running' if sid in live else 'Stopped'):
+                panel.auto_restart_bots()
+                self.assertEqual(attempts, [1, 2, 1])
+                live.clear()
+                panel.auto_restart_bots()
+                self.assertEqual(attempts, [1, 2, 1, 1])
 
     def test_authenticated_pages_render(self):
         for username, route in [('alice','/dashboard'),('alice','/servers'),('admin','/admin')]:

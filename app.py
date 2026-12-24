@@ -1066,6 +1066,13 @@ def init_db():
         )
     ''')
 
+    # Preserve user intent independently of transient container exits.
+    if 'resume_on_boot' not in {row[1] for row in c.execute('PRAGMA table_info(servers)')}:
+        if not conn.in_transaction:
+            c.execute('BEGIN IMMEDIATE')
+        c.execute('ALTER TABLE servers ADD COLUMN resume_on_boot INTEGER NOT NULL DEFAULT 0')
+        c.execute('UPDATE servers SET resume_on_boot=1 WHERE is_running=1')
+
     for alter_sql in [
         "ALTER TABLE users ADD COLUMN port INTEGER",
         "ALTER TABLE users ADD COLUMN is_running INTEGER DEFAULT 0",
@@ -1238,7 +1245,7 @@ class ProcessManager:
         try:
             conn = connect_db()
             if isinstance(proc_key, int):
-                conn.execute("UPDATE servers SET is_running=1 WHERE id=?", (proc_key,))
+                conn.execute("UPDATE servers SET is_running=1, resume_on_boot=1 WHERE id=?", (proc_key,))
                 urow = conn.execute("SELECT user_id FROM servers WHERE id=?", (proc_key,)).fetchone()
                 if urow:
                     conn.execute("UPDATE users SET is_running=1 WHERE id=?", (urow[0],))
@@ -1930,14 +1937,16 @@ class ProcessManager:
                     pass
 
             user_id = None
+            cancelled_resume = False
             if isinstance(proc_key, int):
                 try:
                     conn = connect_db()
-                    srow = conn.execute("SELECT user_id, server_dir FROM servers WHERE id=?", (proc_key,)).fetchone()
+                    srow = conn.execute("SELECT user_id, server_dir, resume_on_boot FROM servers WHERE id=?", (proc_key,)).fetchone()
                     if srow:
                         user_id = srow[0]
                         server_dir = server_dir or srow[1]
-                    conn.execute("UPDATE servers SET is_running=0 WHERE id=?", (proc_key,))
+                        cancelled_resume = bool(srow[2])
+                    conn.execute("UPDATE servers SET is_running=0, resume_on_boot=0 WHERE id=?", (proc_key,))
                     if user_id is not None:
                         any_running = conn.execute(
                             "SELECT 1 FROM servers WHERE user_id=? AND is_running=1 LIMIT 1",
@@ -1962,7 +1971,7 @@ class ProcessManager:
                 if payload:
                     socketio.emit('stats', payload, to=room)
                 return True
-            return False
+            return cancelled_resume
 
     def stop(self, target):
         if isinstance(target, int):
@@ -4287,36 +4296,44 @@ def start_cloudflare_tunnel():
 
 
 def auto_restart_bots():
-    """Restarts servers that were running before the application was closed."""
-    time.sleep(10)
-    print("[*] Checking for servers to auto-restart...")
-    try:
-        conn = get_db()
-        srvs = conn.execute(
-            "SELECT s.id, s.user_id, s.name, s.server_dir, u.username FROM servers s JOIN users u ON s.user_id = u.id WHERE s.is_running=1 AND u.is_suspended=0"
-        ).fetchall()
-        conn.close()
+    """Recover a fixed startup set. Explicit stops cancel any pending retries."""
+    from contextlib import closing
 
-        for s in srvs:
-            print(f"[*] Auto-restarting server '{s['name']}' (#{s['id']}) for user: {s['username']}")
-            success, msg = proc_manager.start(s['id'], s['server_dir'])
-            if not success:
-                print(f"[-] Failed to auto-restart {s['name']} for {s['username']}: {msg}")
-                if proc_manager.get_status(s['id']) != 'Running':
-                    try:
-                        c2 = connect_db()
-                        c2.execute("UPDATE servers SET is_running=0 WHERE id=?", (s['id'],))
-                        any_run = c2.execute(
-                            "SELECT 1 FROM servers WHERE user_id=? AND is_running=1 LIMIT 1",
-                            (s['user_id'],)
-                        ).fetchone() is not None
-                        c2.execute("UPDATE users SET is_running=? WHERE id=?", (1 if any_run else 0, s['user_id']))
-                        c2.commit()
-                        c2.close()
-                    except Exception:
-                        pass
-    except Exception as e:
-        print(f"[-] Error in auto_restart_bots: {e}")
+    eligible = ("SELECT s.id FROM servers s JOIN users u ON s.user_id=u.id "
+                "WHERE s.resume_on_boot=1 AND u.is_suspended=0")
+    pending = None
+    delays = (0, 3, 7, 15, 30, 60) if DOCKER_MODE else (0,)
+    for delay in delays:
+        if delay:
+            time.sleep(delay)
+        try:
+            with closing(connect_db()) as db:
+                wanted = {row[0] for row in db.execute(eligible)}
+        except sqlite3.Error:
+            app.logger.exception("Cannot read website recovery list")
+            continue
+        pending = wanted if pending is None else pending & wanted
+        if not pending:
+            return
+        for sid in sorted(pending):
+            try:
+                def recover():
+                    # The single-flight lock also serializes manual stop and restart.
+                    with closing(connect_db()) as db:
+                        if not db.execute(eligible + " AND s.id=?", (sid,)).fetchone():
+                            return True, "Cancelled"
+                    conf = proc_manager._resolve_server_conf(sid)
+                    if not conf:
+                        return True, "Deleted"
+                    return proc_manager._start_locked(conf)
+
+                if proc_manager.get_status(sid) == 'Running':
+                    continue
+                ok, message = proc_manager._run_single_flight(sid, recover, reject_if_running=True)
+                if not ok:
+                    app.logger.warning("Recovery of server %s failed: %s", sid, message)
+            except Exception:
+                app.logger.exception("Recovery of server %s failed", sid)
 
 @app.route('/healthz')
 def health():
