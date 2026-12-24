@@ -64,6 +64,7 @@
                                 <div class="form-group">
                                     <label for="password">Password</label>
                                     <input type="password" id="password" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required class="form-control">
+                                    <button type="button" class="btn btn-sm btn-secondary" data-password-toggle aria-controls="password">Show password</button>
                                 </div>
                                 <div class="form-row">
                                     <div class="form-group half">
@@ -184,6 +185,16 @@
                                             <span class="badge badge-primary" style="font-size: 10px; margin-left: 4px;">Admin</span>
                                             {% else %}
                                             <span class="badge badge-info" style="font-size: 10px; margin-left: 4px;">User</span>
+                                            <details>
+                                                <summary style="cursor:pointer">Reset password</summary>
+                                                <form method="post" action="{{ url_for('reset_user_password', user_id=user.id) }}">
+                                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                    <label for="pw-{{ user.id }}">New password for {{ user.username }}</label>
+                                                    <input class="form-control" type="password" id="pw-{{ user.id }}" name="password" autocomplete="new-password" minlength="12" placeholder="At least 12 characters" required>
+                                                    <button type="button" class="btn btn-sm btn-secondary" data-password-toggle aria-controls="pw-{{ user.id }}">Show password</button>
+                                                    <button type="submit" class="btn btn-sm btn-primary">Save password</button>
+                                                </form>
+                                            </details>
                                             {% endif %}
                                             {% if user_srvs %}
                                             <span class="badge badge-info" style="font-size: 10px; margin-left: 2px;">{{ (user.runtime_type or 'python')|upper }}</span>
@@ -343,6 +354,14 @@
         </div>
     </div>
     <script data-cfasync="false">
+        document.querySelectorAll('[data-password-toggle]').forEach(button => {
+            const field = document.getElementById(button.getAttribute('aria-controls'));
+            button.addEventListener('click', () => {
+                const show = field.type === 'password';
+                field.type = show ? 'text' : 'password';
+                button.textContent = show ? 'Hide password' : 'Show password';
+            });
+        });
         function toggleSidebar() {
             const sidebar = document.getElementById('sidebar');
             const overlay = document.getElementById('mobile-overlay');

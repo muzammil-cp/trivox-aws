@@ -3043,6 +3043,29 @@ def _parse_limit_float(raw_val, default_val):
     except (TypeError, ValueError):
         return float(default_val)
 
+@app.route('/admin/reset_password/<int:user_id>', methods=['POST'])
+@admin_required
+def reset_user_password(user_id):
+    password = request.form.get('password', '')
+    if len(password) < 12:
+        flash('Use a password of at least 12 characters.', 'error')
+        return redirect(url_for('admin'))
+    conn = get_db()
+    try:
+        updated = conn.execute(
+            "UPDATE users SET password=? WHERE id=? AND is_admin=0",
+            (generate_password_hash(password), user_id),
+        ).rowcount
+        conn.commit()
+    finally:
+        conn.close()
+    if updated:
+        flash('Password updated.', 'success')
+    else:
+        flash('Only regular user passwords can be reset here.', 'error')
+    return redirect(url_for('admin'))
+
+
 @app.route('/admin/create_user', methods=['POST'])
 @admin_required
 def create_user():
