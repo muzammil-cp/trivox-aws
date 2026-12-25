@@ -1,4 +1,7 @@
 import os
+import codecs
+from collections import deque
+from itertools import count
 import sys
 import sqlite3
 import threading
@@ -46,7 +49,8 @@ def dashboard_asset_version():
     # Release archives use fixed timestamps. Version the actual assets at startup.
     import hashlib
     digest = hashlib.sha256()
-    for rel in ('css/style.css', 'js/app.js', 'js/security.js', 'img/trivox-logo.svg'):
+    for rel in ('css/style.css', 'js/app.js', 'js/security.js', 'js/panel.js',
+                'img/trivox-logo.svg', 'img/server-stack.svg', 'vendor/icons.css'):
         with open(os.path.join(app.static_folder, rel), 'rb') as asset:
             digest.update(asset.read())
     return digest.hexdigest()[:16]
@@ -1205,6 +1209,53 @@ def kill_user_python_processes(username, server_dir=None):
         dirs = [os.path.join(USERS_DIR, username)]
     _kill_processes_in_dirs(dirs, label=username)
 
+# Keep a bounded transcript independently of process metrics. Each launch gets
+# a fresh log, so a late reader cannot write into a replacement process's log.
+class ConsoleLog:
+    MAX_CHARS = 256 * 1024
+    MAX_MESSAGES = 1000
+
+    def __init__(self):
+        self.messages = deque()
+        self.size = 0
+        self.stopped = False
+
+    def append(self, message):
+        self.messages.append(message)
+        self.size += len(message['data'])
+        while len(self.messages) > self.MAX_MESSAGES or self.size > self.MAX_CHARS:
+            self.size -= len(self.messages.popleft()['data'])
+
+
+console_lock = threading.RLock()
+console_logs = {}
+console_sequence = count(time.time_ns() // 1000)
+
+
+def console_write(room, text, source=None):
+    if not text:
+        return
+    with console_lock:
+        log = console_logs.get(room)
+        if source is not None and (log is not source or source.stopped):
+            return
+        if log is None:
+            log = console_logs[room] = ConsoleLog()
+        message = {'seq': next(console_sequence), 'data': text[-ConsoleLog.MAX_CHARS:]}
+        log.append(message)
+        socketio.emit('console_output', message, to=room)
+
+
+def console_history(room, after):
+    with console_lock:
+        log = console_logs.get(room)
+        if not log or not log.messages:
+            return []
+        if not isinstance(after, int):
+            after = 0
+        return [message for message in log.messages if message['seq'] > after]
+
+
 # --- Process Manager ---
 class ProcessManager:
     def __init__(self):
@@ -1226,21 +1277,26 @@ class ProcessManager:
         return f"room_srv_{proc_key}" if isinstance(proc_key, int) else f"room_{proc_key}"
 
     def _register_process(self, proc_key, process, server_dir=None, room=None):
-        proc = psutil.Process(process.pid)
-        proc.cpu_percent(None)
+        try:
+            proc = psutil.Process(process.pid)
+            proc.cpu_percent(None)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            # A short-lived script may exit before registration. Drain its pipe anyway.
+            proc = None
         room_name = room or self._room_for(proc_key)
 
         self.processes[proc_key] = {
             'process': process,
             'pid': process.pid,
-            'stdout': [],
             'psutil_proc': proc,
             'proc_cache': {process.pid: proc},
             'server_dir': server_dir,
             'room': room_name
         }
 
-        threading.Thread(target=self._read_output, args=(proc_key, process), daemon=True).start()
+        with console_lock:
+            log = console_logs.setdefault(room_name, ConsoleLog())
+        threading.Thread(target=self._read_output, args=(room_name, process, log), daemon=True).start()
 
         try:
             conn = connect_db()
@@ -1342,7 +1398,7 @@ class ProcessManager:
                         )
 
                         if patched_content != content:
-                            socketio.emit('console_output', {'data': f'\x1b[33m[SYSTEM] Auto-patched {filename} for dynamic port {assigned_port}\x1b[0m\r\n'}, to=room)
+                            console_write(room, f'\x1b[33m[SYSTEM] Auto-patched {filename} for dynamic port {assigned_port}\x1b[0m\r\n')
                             with open(full_script_path, 'w', encoding='utf-8') as f:
                                 f.write(patched_content)
                     except Exception as patch_err:
@@ -1381,7 +1437,7 @@ class ProcessManager:
                         )
 
                         if patched_content != content:
-                            socketio.emit('console_output', {'data': f'\x1b[33m[SYSTEM] Auto-patched {filename} for dynamic port {assigned_port}\x1b[0m\r\n'}, to=room)
+                            console_write(room, f'\x1b[33m[SYSTEM] Auto-patched {filename} for dynamic port {assigned_port}\x1b[0m\r\n')
                             with open(full_script_path, 'w', encoding='utf-8') as f:
                                 f.write(patched_content)
                     except Exception as patch_err:
@@ -1397,18 +1453,18 @@ class ProcessManager:
             else:
                 req_block = [l for l in startup_command.split(';') if 'pip install' in l][-1]
 
-            socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] {req_block}\x1b[0m\r\n'}, to=room)
+            console_write(room, f'\x1b[32m[SYSTEM] {req_block}\x1b[0m\r\n')
             req_path = os.path.join(user_dir, req_file)
             if os.path.exists(req_path):
-                socketio.emit('console_output', {'data': f'Installing dependencies from {req_file}...\r\n'}, to=room)
+                console_write(room, f'Installing dependencies from {req_file}...\r\n')
                 try:
                     subprocess.run([sys.executable, '-m', 'pip', 'install', '-r', req_file], cwd=user_dir, env=env, capture_output=True, timeout=30)
                 except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] Pip install timed out\x1b[0m\r\n'}, to=room)
+                    console_write(room, '\x1b[31m[ERROR] Pip install timed out\x1b[0m\r\n')
 
         py_cmd = startup_command.strip().split(';')[-1].strip() if startup_command else f"python {startup_file}"
         if 'python' in py_cmd or startup_file.lower().endswith('.py'):
-            socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] python {startup_file}\x1b[0m\r\n'}, to=room)
+            console_write(room, f'\x1b[32m[SYSTEM] python {startup_file}\x1b[0m\r\n')
             real_script = startup_file
             if startup_file == 'main.py':
                 for part in reversed(py_cmd.split()):
@@ -1419,8 +1475,8 @@ class ProcessManager:
                         break
 
             self._patch_python_files(user_dir, assigned_port, room)
-            socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Starting Python on local port: {assigned_port}\x1b[0m\r\n'}, to=room)
-            socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n'}, to=room)
+            console_write(room, f'\x1b[32m[SYSTEM] Starting Python on local port: {assigned_port}\x1b[0m\r\n')
+            console_write(room, f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n')
 
             process = subprocess.Popen(
                 [sys.executable, '-u', os.path.join(LAUNCHER_DIR, 'hosted_python.py'), real_script],
@@ -1437,17 +1493,31 @@ class ProcessManager:
             self._register_process(username, process, server_dir=user_dir, room=room)
             return True, f"Started Python successfully on port {assigned_port}"
 
-        socketio.emit('console_output', {'data': '\x1b[31m[ERROR] No valid python command found at the end of script\x1b[0m\r\n'}, to=room)
+        console_write(room, '\x1b[31m[ERROR] No valid python command found at the end of script\x1b[0m\r\n')
         return False, "No valid python command found"
 
     def _start_nodejs(self, username, user_dir, startup_file, req_file, extra_pkgs, startup_command, assigned_port, env, room):
-        node_exe = shutil.which('node')
+        node_exe = find_runtime_binary('node')
         if not node_exe:
             msg = "Node.js is not installed on this server."
-            socketio.emit('console_output', {'data': f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n'}, to=room)
+            console_write(room, f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n')
             return False, msg
 
         npm_exe = shutil.which('npm')
+
+        def install_packages(packages):
+            try:
+                result = subprocess.run([npm_exe, 'install', *packages], cwd=user_dir, env=env,
+                                        capture_output=True, text=True, errors='replace', timeout=60)
+                if result.stdout:
+                    console_write(room, result.stdout)
+                if result.stderr:
+                    console_write(room, f'\x1b[33m[NPM] {result.stderr}\x1b[0m\r\n')
+                if result.returncode:
+                    console_write(room, f'\x1b[31m[ERROR] npm install exited with code {result.returncode}.\x1b[0m\r\n')
+            except subprocess.TimeoutExpired:
+                console_write(room, '\x1b[31m[ERROR] npm install timed out.\x1b[0m\r\n')
+
         pkg_file = req_file.strip() if req_file and req_file.strip() else 'package.json'
         pkg_path = os.path.join(user_dir, pkg_file)
         if npm_exe and os.path.exists(pkg_path):
@@ -1460,27 +1530,19 @@ class ProcessManager:
                 has_deps = False
 
             if has_deps and ('npm install' in startup_command or not os.path.exists(os.path.join(user_dir, 'node_modules'))):
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Installing Node.js dependencies from {pkg_file}...\x1b[0m\r\n'}, to=room)
-                try:
-                    res = subprocess.run([npm_exe, 'install'], cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
-                    if res.returncode != 0 and res.stderr:
-                        socketio.emit('console_output', {'data': f'\x1b[33m[NPM] {res.stderr}\x1b[0m\r\n'}, to=room)
-                except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] npm install timed out\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] Installing Node.js dependencies from {pkg_file}...\x1b[0m\r\n')
+                install_packages([])
 
         if npm_exe and extra_pkgs and extra_pkgs.strip():
             pkgs = [p for p in extra_pkgs.strip().split() if p and not p.startswith('-')]
             if pkgs:
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Installing npm packages: {" ".join(pkgs)}...\x1b[0m\r\n'}, to=room)
-                try:
-                    subprocess.run([npm_exe, 'install'] + pkgs, cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
-                except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] npm package install timed out\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] Installing npm packages: {" ".join(pkgs)}...\x1b[0m\r\n')
+                install_packages(pkgs)
 
         self._patch_nodejs_files(user_dir, assigned_port, room)
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] node {startup_file}\x1b[0m\r\n'}, to=room)
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Local URL: http://localhost:{assigned_port}\x1b[0m\r\n'}, to=room)
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] node {startup_file}\x1b[0m\r\n')
+        console_write(room, f'\x1b[32m[SYSTEM] Local URL: http://localhost:{assigned_port}\x1b[0m\r\n')
+        console_write(room, f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n')
 
         process = subprocess.Popen(
             [node_exe, '--require', os.path.join(LAUNCHER_DIR, 'hosted_node.cjs'), startup_file],
@@ -1505,9 +1567,9 @@ class ProcessManager:
             return False, "Invalid HTML file path"
         entry_file = os.path.basename(abs_script_path)
 
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Starting HTML static website ({startup_file}) on port: {assigned_port}\x1b[0m\r\n'}, to=room)
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Local URL: http://localhost:{assigned_port}\x1b[0m\r\n'}, to=room)
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] Starting HTML static website ({startup_file}) on port: {assigned_port}\x1b[0m\r\n')
+        console_write(room, f'\x1b[32m[SYSTEM] Local URL: http://localhost:{assigned_port}\x1b[0m\r\n')
+        console_write(room, f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n')
 
         process = subprocess.Popen(
             [sys.executable, '-u', '-c', HTML_SERVER_SCRIPT, serve_dir, entry_file, str(assigned_port)],
@@ -1525,8 +1587,8 @@ class ProcessManager:
         return True, f"Started HTML server successfully on port {assigned_port}"
 
     def _launch_and_register(self, username, user_dir, cmd_args, env, room, label, assigned_port):
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Local URL: http://localhost:{assigned_port}\x1b[0m\r\n'}, to=room)
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] Local URL: http://localhost:{assigned_port}\x1b[0m\r\n')
+        console_write(room, f'\x1b[32m[SYSTEM] Public URL: {site_url(assigned_port)}\x1b[0m\r\n')
 
         process = subprocess.Popen(
             cmd_args,
@@ -1546,7 +1608,7 @@ class ProcessManager:
     def _missing_binary_error(self, runtime_type, room):
         spec = RUNTIME_SPECS[runtime_type]
         msg = f"{spec['label']} is not installed on this server. {spec['install_hint']}"
-        socketio.emit('console_output', {'data': f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n')
         return False, msg
 
     def _start_php(self, username, user_dir, startup_file, script_path, req_file, extra_pkgs, startup_command, assigned_port, env, room):
@@ -1559,20 +1621,20 @@ class ProcessManager:
         comp_path = os.path.join(user_dir, comp_file)
         if composer_exe and os.path.exists(comp_path):
             if 'composer install' in startup_command or not os.path.exists(os.path.join(user_dir, 'vendor')):
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Installing Composer dependencies from {comp_file}...\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] Installing Composer dependencies from {comp_file}...\x1b[0m\r\n')
                 try:
                     subprocess.run([composer_exe, 'install', '--no-interaction'], cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
                 except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] Composer install timed out\x1b[0m\r\n'}, to=room)
+                    console_write(room, '\x1b[31m[ERROR] Composer install timed out\x1b[0m\r\n')
 
         if composer_exe and extra_pkgs and extra_pkgs.strip():
             pkgs = [p for p in extra_pkgs.strip().split() if p and not p.startswith('-')]
             if pkgs:
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Installing Composer packages: {" ".join(pkgs)}...\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] Installing Composer packages: {" ".join(pkgs)}...\x1b[0m\r\n')
                 try:
                     subprocess.run([composer_exe, 'require', '--no-interaction'] + pkgs, cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
                 except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] Composer require timed out\x1b[0m\r\n'}, to=room)
+                    console_write(room, '\x1b[31m[ERROR] Composer require timed out\x1b[0m\r\n')
 
         abs_user_dir = os.path.abspath(user_dir)
         abs_script_path = os.path.abspath(script_path)
@@ -1581,7 +1643,7 @@ class ProcessManager:
             return False, "Invalid PHP file path"
         entry_file = os.path.basename(abs_script_path)
 
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Starting PHP server ({startup_file}) on port {assigned_port}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] Starting PHP server ({startup_file}) on port {assigned_port}\x1b[0m\r\n')
         if entry_file.lower() == 'index.php':
             cmd_args = [php_exe, '-S', f'0.0.0.0:{assigned_port}', '-t', serve_dir]
         else:
@@ -1616,14 +1678,14 @@ class ProcessManager:
         if extra_pkgs and extra_pkgs.strip():
             pkgs = [p for p in extra_pkgs.strip().split() if p and not p.startswith('-')]
             if pkgs:
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Fetching Go packages: {" ".join(pkgs)}...\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] Fetching Go packages: {" ".join(pkgs)}...\x1b[0m\r\n')
                 try:
                     subprocess.run([go_exe, 'get'] + pkgs, cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
                 except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] go get timed out\x1b[0m\r\n'}, to=room)
+                    console_write(room, '\x1b[31m[ERROR] go get timed out\x1b[0m\r\n')
 
         target = '.' if (startup_file == 'main.go' and os.path.exists(os.path.join(user_dir, 'go.mod'))) else startup_file
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] go run {target}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] go run {target}\x1b[0m\r\n')
         return self._launch_and_register(username, user_dir, [go_exe, 'run', target], env, room, 'Go', assigned_port)
 
     def _start_ruby(self, username, user_dir, startup_file, req_file, extra_pkgs, startup_command, assigned_port, env, room):
@@ -1634,30 +1696,30 @@ class ProcessManager:
         bundle_exe = find_runtime_binary('bundle')
         gemfile_path = os.path.join(user_dir, req_file.strip() or 'Gemfile')
         if bundle_exe and os.path.exists(gemfile_path) and 'bundle install' in startup_command:
-            socketio.emit('console_output', {'data': '\x1b[32m[SYSTEM] Running bundle install...\x1b[0m\r\n'}, to=room)
+            console_write(room, '\x1b[32m[SYSTEM] Running bundle install...\x1b[0m\r\n')
             try:
                 subprocess.run([bundle_exe, 'install'], cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
             except subprocess.TimeoutExpired:
-                socketio.emit('console_output', {'data': '\x1b[31m[ERROR] bundle install timed out\x1b[0m\r\n'}, to=room)
+                console_write(room, '\x1b[31m[ERROR] bundle install timed out\x1b[0m\r\n')
 
         gem_exe = find_runtime_binary('gem')
         if gem_exe and extra_pkgs and extra_pkgs.strip():
             pkgs = [p for p in extra_pkgs.strip().split() if p and not p.startswith('-')]
             if pkgs:
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] Installing Ruby gems: {" ".join(pkgs)}...\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] Installing Ruby gems: {" ".join(pkgs)}...\x1b[0m\r\n')
                 try:
                     subprocess.run([gem_exe, 'install'] + pkgs, cwd=user_dir, env=env, capture_output=True, text=True, errors='replace', timeout=60)
                 except subprocess.TimeoutExpired:
-                    socketio.emit('console_output', {'data': '\x1b[31m[ERROR] gem install timed out\x1b[0m\r\n'}, to=room)
+                    console_write(room, '\x1b[31m[ERROR] gem install timed out\x1b[0m\r\n')
 
         env['RACK_ENV'] = 'production'
         if startup_file.lower().endswith('.ru'):
             rackup_exe = find_runtime_binary('rackup')
             if rackup_exe:
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] rackup -p {assigned_port} -o 0.0.0.0 {startup_file}\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] rackup -p {assigned_port} -o 0.0.0.0 {startup_file}\x1b[0m\r\n')
                 return self._launch_and_register(username, user_dir, [rackup_exe, '-p', str(assigned_port), '-o', '0.0.0.0', startup_file], env, room, 'Ruby', assigned_port)
 
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] ruby {startup_file}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] ruby {startup_file}\x1b[0m\r\n')
         return self._launch_and_register(username, user_dir, [ruby_exe, startup_file], env, room, 'Ruby', assigned_port)
 
     def _start_java(self, username, user_dir, startup_file, assigned_port, env, room):
@@ -1670,7 +1732,7 @@ class ProcessManager:
             cmd_args = [java_exe, f'-Dserver.port={assigned_port}', '-jar', startup_file]
         else:
             cmd_args = [java_exe, startup_file]
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] {" ".join(cmd_args[1:])}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] {" ".join(cmd_args[1:])}\x1b[0m\r\n')
         return self._launch_and_register(username, user_dir, cmd_args, env, room, 'Java', assigned_port)
 
     def _start_dotnet(self, username, user_dir, startup_file, script_path, assigned_port, env, room):
@@ -1691,12 +1753,12 @@ class ProcessManager:
             csproj_matches = glob.glob(os.path.join(search_dir, '*.csproj')) or glob.glob(os.path.join(user_dir, '*.csproj'))
             if not csproj_matches:
                 msg = "No .csproj or .dll found for .NET project."
-                socketio.emit('console_output', {'data': f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n')
                 return False, msg
             rel_proj = os.path.relpath(csproj_matches[0], user_dir)
             cmd_args = [dotnet_exe, 'run', '--project', rel_proj, '--urls', urls]
 
-        socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] {" ".join(cmd_args)}\x1b[0m\r\n'}, to=room)
+        console_write(room, f'\x1b[32m[SYSTEM] {" ".join(cmd_args)}\x1b[0m\r\n')
         return self._launch_and_register(username, user_dir, cmd_args, env, room, '.NET', assigned_port)
 
     def _resolve_server_conf(self, server_target):
@@ -1783,25 +1845,33 @@ class ProcessManager:
         script_path = os.path.abspath(os.path.join(abs_server_dir, startup_file))
         room = self._room_for(server_id)
 
+        with console_lock:
+            console_logs[room] = ConsoleLog()
+        label = RUNTIME_SPECS[runtime_type]['label']
+        console_write(room, f'\x1b[36m[SYSTEM] Starting {label} · {startup_file}\x1b[0m\r\n')
+
         if not contained(abs_server_dir, script_path):
             msg = f"Invalid startup file path: {startup_file}"
-            socketio.emit('console_output', {'data': f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n'}, to=room)
+            console_write(room, f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n')
             return False, msg
 
         if not os.path.exists(script_path):
             msg = f"{startup_file} not found in your directory"
-            socketio.emit('console_output', {'data': f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n'}, to=room)
+            console_write(room, f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n')
             return False, msg
 
         try:
             if DOCKER_MODE:
                 assigned_port = get_persistent_port(server_id)
+                console_write(room, f'[SYSTEM] Preparing container on port {assigned_port}...\r\n')
                 process = docker_runtime.start(srv_conf, abs_server_dir, assigned_port)
                 self._register_process(server_id, process, server_dir=abs_server_dir, room=room)
                 self.processes[server_id]['docker'] = True
                 time.sleep(0.3)
                 if process.poll() is not None and process.returncode != 0:
                     return False, 'Container failed to start; see console output'
+                if process.poll() is None:
+                    console_write(room, f'[SYSTEM] Container running on port {assigned_port}.\r\n')
                 return True, f'Container started on port {assigned_port}'
             import platform
             is_windows = platform.system().lower() == "windows"
@@ -1846,10 +1916,10 @@ class ProcessManager:
 
             if assigned_port in get_bound_ports_on_system():
                 msg = f"Port {assigned_port} is already in use by another running process. Cannot start server."
-                socketio.emit('console_output', {'data': f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[31m[ERROR] {msg}\x1b[0m\r\n')
                 return False, msg
 
-            socketio.emit('console_output', {'data': f'\x1b[36mcontainer@trivox~ \x1b[0mChecking environment ({runtime_type})...\r\n'}, to=room)
+            console_write(room, '[SYSTEM] Checking environment...\r\n')
 
             if runtime_type in ('python', 'nodejs', 'php', 'ruby') and 'git pull' in startup_command:
                 if 'if [[ -d .git ]]' in startup_command:
@@ -1859,11 +1929,11 @@ class ProcessManager:
                 else:
                     git_block = [l for l in startup_command.split(';') if 'git pull' in l][0]
 
-                socketio.emit('console_output', {'data': f'\x1b[32m[SYSTEM] {git_block}\x1b[0m\r\n'}, to=room)
+                console_write(room, f'\x1b[32m[SYSTEM] {git_block}\x1b[0m\r\n')
                 if '"0" == "1"' in git_block:
-                    socketio.emit('console_output', {'data': 'Skipping git pull (disabled by condition)\r\n'}, to=room)
+                    console_write(room, 'Skipping git pull (disabled by condition)\r\n')
                 elif os.path.exists(os.path.join(target_dir, '.git')):
-                    socketio.emit('console_output', {'data': 'Updating from git...\r\n'}, to=room)
+                    console_write(room, 'Updating from git...\r\n')
                     subprocess.run(['git', 'pull'], cwd=target_dir, env=env, capture_output=True, timeout=10)
 
             if runtime_type == 'html':
@@ -1882,37 +1952,22 @@ class ProcessManager:
                 return self._start_dotnet(server_id, target_dir, startup_file, script_path, assigned_port, env, room)
             return self._start_python(server_id, target_dir, startup_file, req_file, startup_command, assigned_port, env, room)
         except Exception as e:
+            console_write(room, f'\x1b[31m[ERROR] {e}\x1b[0m\r\n')
             return False, str(e)
 
-    def _read_output(self, proc_key, process):
-        room = self.processes.get(proc_key, {}).get('room') or self._room_for(proc_key)
+    def _read_output(self, room, process, log):
+        # read1 returns available bytes, including prompts without a trailing newline.
+        # Keep draining after the metrics thread has retired a finished process.
+        decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
         try:
-            while True:
-                try:
-                    line = process.stdout.readline()
-                except Exception:
-                    if process.poll() is not None:
-                        break
-                    time.sleep(0.1)
-                    continue
-                if not line:
-                    if process.poll() is not None:
-                        break
-                    time.sleep(0.1)
-                    continue
-
-                proc_data = self.processes.get(proc_key)
-                if proc_data and proc_data.get('process') is process:
-                    proc_data['stdout'].append(line)
-                    if len(proc_data['stdout']) > 1000:
-                        proc_data['stdout'].pop(0)
-                    socketio.emit('console_output', {'data': line}, to=room)
-        finally:
-            try:
-                if process.stdout:
-                    process.stdout.close()
-            except Exception:
-                pass
+            with process.stdout as stream:
+                while chunk := stream.buffer.read1(8192):
+                    console_write(room, decoder.decode(chunk), log)
+                console_write(room, decoder.decode(b'', final=True), log)
+            code = process.wait()
+            console_write(room, f'\r\n[SYSTEM] Process exited with code {code}.\r\n', log)
+        except (OSError, ValueError) as exc:
+            console_write(room, f'\r\n[ERROR] Could not read process output: {exc}\r\n', log)
 
     def _stop_single(self, proc_key, explicit_dir=None):
         with self._get_lock(proc_key):
@@ -1924,6 +1979,9 @@ class ProcessManager:
             server_dir = explicit_dir or (proc_data.get('server_dir') if proc_data else None)
 
             if proc_data:
+                with console_lock:
+                    if room in console_logs:
+                        console_logs[room].stopped = True
                 try:
                     parent = psutil.Process(proc_data['pid'])
                     for child in parent.children(recursive=True):
@@ -1966,7 +2024,7 @@ class ProcessManager:
                 kill_user_python_processes(proc_key)
 
             if proc_data:
-                socketio.emit('console_output', {'data': '\n[SYSTEM] Full program stopped.\n'}, to=room)
+                console_write(room, '\n[SYSTEM] Full program stopped.\n')
                 payload = compute_server_stats_snapshot(proc_key) if isinstance(proc_key, int) else None
                 if payload:
                     socketio.emit('stats', payload, to=room)
@@ -2093,7 +2151,6 @@ def measure_server_process_tree(server_id):
                 popped = True
         if not popped:
             return 0.0, 0.0, 0, False
-        room = data.get('room') or proc_manager._room_for(server_id)
         try:
             conn = connect_db()
             srow = conn.execute("SELECT user_id FROM servers WHERE id=?", (server_id,)).fetchone()
@@ -2108,7 +2165,6 @@ def measure_server_process_tree(server_id):
             conn.close()
         except Exception:
             pass
-        socketio.emit('console_output', {'data': '\r\n[SYSTEM] Process exited.\r\n'}, to=room)
         return 0.0, 0.0, 0, False
 
     if data.get('docker'):
@@ -2121,6 +2177,8 @@ def measure_server_process_tree(server_id):
         return (*data.get('docker_stats', (0.0, 0.0, 0)), True)
     try:
         parent = data['psutil_proc']
+        if parent is None:
+            return 0.0, 0.0, 0, data['process'].poll() is None
         proc_cache = data.setdefault('proc_cache', {parent.pid: parent})
         tree = [parent]
         try:
@@ -2259,7 +2317,7 @@ def resource_monitor():
                 if is_running and auto_stop:
                     if mem_usage_mb > limit_mem or cpu_usage > limit_cpu or disk_usage_mb > limit_disk:
                         reason = "Memory" if mem_usage_mb > limit_mem else ("CPU" if cpu_usage > limit_cpu else "Disk")
-                        socketio.emit('console_output', {'data': f'\n[SYSTEM] {reason} limit exceeded! Auto-Stopping...\n'}, to=room)
+                        console_write(room, f'\n[SYSTEM] {reason} limit exceeded! Auto-Stopping...\n')
                         proc_manager.stop(srv_id)
                         cpu_usage, mem_usage_mb, proc_count, is_running = 0.0, 0.0, 0, False
 
@@ -2991,6 +3049,8 @@ def dashboard_view():
         username=username,
         is_admin=session.get('is_admin'),
         active_server=active,
+        docker_mode=DOCKER_MODE,
+        runtime_label=RUNTIME_SPECS.get(active['runtime_type'], RUNTIME_SPECS['python'])['label'],
         user_servers=user_servers,
         server_count=len(user_servers),
         user_port=user_port,
@@ -3446,6 +3506,8 @@ def admin_delete_server(server_id):
         return redirect(url_for('admin'))
 
     proc_manager.stop(server_id)
+    with console_lock:
+        console_logs.pop(proc_manager._room_for(server_id), None)
     with stats_lock:
         latest_stats.pop(server_id, None)
         latest_user_stats.pop(srv['username'], None)
@@ -3472,6 +3534,9 @@ def delete_user(user_id):
     if user:
         srv_rows = conn.execute("SELECT id, server_dir FROM servers WHERE user_id=?", (user_id,)).fetchall()
         proc_manager.stop(user['username'])
+        with console_lock:
+            for s in srv_rows:
+                console_logs.pop(proc_manager._room_for(s['id']), None)
         with stats_lock:
             for s in srv_rows:
                 latest_stats.pop(s['id'], None)
@@ -3586,6 +3651,17 @@ def _get_resolved_server():
             app.logger.exception('Workspace quota setup failed server=%s', srv['id'])
             return None, (jsonify(success=False, error='Workspace quota unavailable; contact administrator'), 503)
     return srv, None
+
+@app.route('/api/console')
+@login_required
+def api_console():
+    srv, err_resp = _get_resolved_server()
+    if err_resp:
+        return err_resp
+    room = proc_manager._room_for(srv['id'])
+    messages = console_history(room, request.args.get('after', 0, type=int))
+    return jsonify(messages=messages), 200, {'Cache-Control': 'private, no-store'}
+
 
 @app.route('/api/status')
 @login_required
@@ -4189,10 +4265,12 @@ def on_join(data):
 
     sid = srv['id']
     room = proc_manager._room_for(sid)
-    join_room(room)
-    if sid in proc_manager.processes:
-        for line in proc_manager.processes[sid]['stdout']:
-            emit('console_output', {'data': line})
+    after = data.get('after', 0) if isinstance(data, dict) else 0
+    with console_lock:
+        join_room(room)
+        for message in console_history(room, after):
+            emit('console_output', message)
+        emit('console_ready', {'server_id': sid})
     with stats_lock:
         cached = latest_stats.get(sid)
     if not cached:

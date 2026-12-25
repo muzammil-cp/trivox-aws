@@ -1,425 +1,325 @@
-<!DOCTYPE html>
-<html lang="en">
-
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Dashboard - Trivox Control panel</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
-    <link rel="shortcut icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
-    <!-- xterm.js for Terminal -->
-    <link rel="stylesheet" href="/static/vendor/xterm.css" />
+{% extends "base.html" %}
+{% set page = "dashboard" %}
+{% set title = "Console" %}
+{% block head %}
+    <link rel="stylesheet" href="/static/vendor/xterm.css">
     <script data-cfasync="false" src="/static/vendor/xterm.js"></script>
     <script data-cfasync="false" src="/static/vendor/xterm-addon-fit.js"></script>
     <script data-cfasync="false" src="/static/vendor/socket.io.min.js"></script>
-    <!-- FontAwesome for icons -->
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
-    <!-- Ace Editor -->
     <script data-cfasync="false" src="/static/vendor/ace.js"></script>
-<meta name="csrf-token" content="{{ csrf_token() }}">
-    <script data-cfasync="false" src="{{ url_for('static', filename='js/security.js', v=asset_version) }}"></script>
-</head>
-
-<body class="dashboard-body">
-    <div id="mobile-overlay" onclick="toggleSidebar()" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,0.5); z-index:999;"></div>
-
-    <div class="sidebar">
-        <div class="brand">
-            <img src="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}" alt="Trivox Logo" class="brand-logo">
-            <span>Trivox</span>
+{% endblock %}
+{% block content %}
+<div class="page-heading">
+    <div>
+        <div class="title-line">
+            <h1>{{ active_server.name }}</h1>
+            <span id="server-status" class="status-indicator">
+                <span class="dot {{ 'running' if is_running else 'stopped' }}"></span>
+                <span id="status-text">{{ 'Running' if is_running else 'Stopped' }}</span>
+            </span>
         </div>
-
-        <div class="server-controls">
-            <button id="btn-start" class="btn btn-success"><i class="fa-solid fa-play"></i> Start</button>
-            <button id="btn-restart" class="btn btn-primary"><i class="fa-solid fa-rotate-right"></i> Restart</button>
-            <button id="btn-stop" class="btn btn-danger"><i class="fa-solid fa-power-off"></i> Stop</button>
-            <div id="server-status" class="status-indicator">
-                <span class="dot stopped"></span> <span id="status-text">Stopped</span>
-            </div>
+        <div class="server-info">
+            <span id="server-runtime">{{ runtime_label }}</span>
+            <span>Port <span id="aws-assigned-port">{{ user_port }}</span></span>
+            <span>{{ host_platform }}</span>
         </div>
-
-        <nav class="nav-menu">
-            <a href="{{ url_for('servers_home') }}" class="nav-item" id="nav-all-servers" style="{{ '' if server_count > 1 else 'display: none;' }}">
-                <i class="fa-solid fa-house"></i> <span>All Servers</span>
-            </a>
-            <a href="#" class="nav-item active" onclick="switchTab('console', event)"><i class="fa-solid fa-terminal"></i>
-                <span>Console</span></a>
-            <a href="#" class="nav-item" onclick="switchTab('files', event)"><i class="fa-solid fa-folder-open"></i> <span>File
-                Manager</span></a>
-            <a href="#" class="nav-item" onclick="switchTab('startup', event)"><i class="fa-solid fa-gears"></i> <span>Startup</span></a>
-            {% if session.is_admin %}
-            <a href="{{ url_for('admin') }}" class="nav-item"><i class="fa-solid fa-users-cog"></i> <span>Admin Panel</span></a>
-            {% endif %}
-            <a href="{{ url_for('logout') }}" class="nav-item text-danger"><i
-                    class="fa-solid fa-right-from-bracket"></i> <span>Logout</span></a>
-        </nav>
     </div>
-
-    <div class="main-content">
-        <header class="topbar">
-            <div class="topbar-left">
-                <button class="mobile-toggle" onclick="toggleSidebar()"><i class="fa-solid fa-bars"></i></button>
-                <h2>Server Dashboard</h2>
-                {% if active_server %}
-                <span class="badge badge-primary" id="active-server-badge">{{ active_server.name }} (:{{ user_port }})</span>
-                {% endif %}
-                <a href="{{ url_for('servers_home') }}" class="btn btn-sm btn-secondary" id="topbar-all-servers-btn"
-                   style="{{ '' if server_count > 1 else 'display: none;' }}" title="Go Home to see all servers">
-                    <i class="fa-solid fa-house"></i> All Servers
-                </a>
-                {% if server_count > 1 %}
-                <select class="server-quick-switch" onchange="if (this.value) window.location.href='/servers/enter/' + this.value;" title="Switch Server">
-                    {% for srv in user_servers %}
-                    <option value="{{ srv.id }}" {{ 'selected' if active_server and srv.id == active_server.id }}>{{ srv.name }} (:{{ srv.port }})</option>
-                    {% endfor %}
-                </select>
-                {% endif %}
+    <div class="server-controls">
+        <button id="btn-start" class="btn btn-primary" {{ 'disabled' if is_running }}><i class="fa-solid fa-play"></i> Start</button>
+        <button id="btn-restart" class="btn btn-secondary"><i class="fa-solid fa-rotate-right"></i> Restart</button>
+        <button id="btn-stop" class="btn btn-danger" {{ 'disabled' if not is_running }}><i class="fa-solid fa-stop"></i> Stop</button>
+    </div>
+</div>
+<div id="tab-console" class="tab-content">
+    <div class="stat-cards">
+        {% for key, label, icon in [('cpu', 'CPU usage', 'microchip'), ('mem', 'Memory', 'memory'), ('disk', 'Disk usage', 'hard-drive')] %}
+        <div class="stat-card">
+            <div class="stat-label"><i class="fa-solid fa-{{ icon }}"></i> {{ label }}</div>
+            <div class="stat-reading">
+                <strong class="stat-value" id="stat-{{ key }}">–</strong>
+                <span class="stat-sub" id="stat-{{ key }}-sub"></span>
             </div>
-            <div class="user-info">Logged in as: <span class="badge badge-info">{{ username }}</span></div>
-        </header>
+            <div class="stat-bar"><div class="stat-bar-fill" id="stat-{{ key }}-bar"></div></div>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="public-link-card" id="public-link-card">
+        <span class="public-link-label"><i class="fa-solid fa-globe"></i> Public URL</span>
+        <a id="dashboard-public-link" href="{{ public_url if is_running else '#' }}"
+            target="_blank" rel="noopener noreferrer" class="public-link-anchor {{ '' if is_running else 'disabled' }}"
+            onclick="return handlePublicLinkClick(event)">{{ public_url }}</a>
+        <div class="public-link-actions">
+            <button type="button" class="btn-icon" id="copy-link" onclick="copyPublicLink()" title="Copy public link" aria-label="Copy public link">
+                <i class="fa-solid fa-copy"></i>
+            </button>
+            <a id="dashboard-public-open-btn" href="{{ public_url if is_running else '#' }}" target="_blank" rel="noopener noreferrer"
+                class="btn-icon {{ '' if is_running else 'disabled' }}" onclick="return handlePublicLinkClick(event)" title="Open public website" aria-label="Open public website">
+                <i class="fa-solid fa-up-right-from-square"></i>
+            </a>
+        </div>
+    </div>
+    <section class="panel console-panel" aria-labelledby="console-heading">
+        <div class="panel-header">
+            <h3 id="console-heading"><i class="fa-solid fa-terminal"></i> Server console</h3>
+            <div class="console-tools">
+                <span id="connection" role="status">Connecting</span>
+                <button class="btn-icon" id="clear-console" title="Clear console" aria-label="Clear console"><i class="fa-solid fa-eraser"></i></button>
+                <button class="btn-icon" id="expand-console" title="Expand console" aria-label="Expand console" aria-pressed="false"><i class="fa-solid fa-expand"></i></button>
+            </div>
+        </div>
+        <div class="console-body"><div id="terminal-container"></div></div>
+    </section>
+</div>
+<!-- File Manager Tab -->
+<div id="tab-files" class="tab-content" style="display: none;">
+    <div class="panel">
+        <div class="panel-header file-manager-header">
+            <div class="breadcrumb-nav">
+                <i class="fa-solid fa-folder-tree"></i>
+                <span id="file-breadcrumbs">/home/container/</span>
+            </div>
+            <div class="file-actions">
+                <button type="button" id="btn-create" class="btn btn-primary btn-sm" title="Create folder or file" aria-haspopup="dialog" onclick="openCreateDialog()">+ New</button>
+                <button type="button" id="btn-toggle-upload" class="btn btn-secondary btn-sm" onclick="toggleUploadDropzone()">
+                    <i class="fa-solid fa-upload"></i> Upload
+                </button>
+                <input type="file" id="file-upload" multiple style="display: none;" onchange="uploadSelectedFiles(this)">
+                <input type="file" id="folder-upload" webkitdirectory directory multiple style="display: none;" onchange="uploadSelectedFiles(this)">
 
-        <div class="content-wrapper">
-            <!-- Console Tab -->
-            <div id="tab-console" class="tab-content active">
-                <div class="stat-cards">
-                    <div class="stat-card">
-                        <div class="stat-icon cpu"><i class="fa-solid fa-microchip"></i></div>
-                        <div class="stat-info">
-                            <span class="stat-label">CPU Usage</span>
-                            <span class="stat-value" id="stat-cpu">0.0%</span>
-                            <span class="stat-sub" id="stat-cpu-sub">Limit: 100% | 0 procs</span>
-                            <div class="stat-bar"><div class="stat-bar-fill cpu" id="stat-cpu-bar" style="width: 0%;"></div></div>
+                <button type="button" class="btn btn-secondary btn-sm" id="move-selected" disabled onclick="openMoveDialog()">
+                    <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Move<span id="move-count"></span>
+                </button>
+                <button class="btn btn-info btn-sm" onclick="zipSelectedFiles()"><i
+                        class="fa-solid fa-file-zipper"></i> Zip</button>
+                <button class="btn btn-danger btn-sm" onclick="deleteSelectedFiles()"><i
+                        class="fa-solid fa-trash"></i> Delete</button>
+            </div>
+        </div>
+        <div class="panel-body">
+            <div id="file-status" role="status" aria-live="polite" hidden></div>
+            <dialog id="create-dialog" aria-labelledby="create-title">
+                <form id="create-form">
+                    <header><h3 id="create-title">Create in this folder</h3></header>
+                    <div class="move-body">
+                        <p id="create-path"></p>
+                        <div id="create-options">
+                            <button type="button" class="btn btn-secondary" data-kind="folder">Folder</button>
+                            <button type="button" class="btn btn-secondary" data-kind="file">File</button>
                         </div>
+                        <input id="create-name" aria-label="Name" aria-describedby="create-hint" autocomplete="off" required hidden>
+                        <small id="create-hint"></small>
+                        <p id="create-error" role="alert"></p>
                     </div>
-                    <div class="stat-card">
-                        <div class="stat-icon mem"><i class="fa-solid fa-memory"></i></div>
-                        <div class="stat-info">
-                            <span class="stat-label">Memory Usage</span>
-                            <span class="stat-value" id="stat-mem">0.0 MB</span>
-                            <span class="stat-sub" id="stat-mem-sub">Limit: 512 MB</span>
-                            <div class="stat-bar"><div class="stat-bar-fill mem" id="stat-mem-bar" style="width: 0%;"></div></div>
-                        </div>
+                    <footer>
+                        <button type="button" class="btn btn-secondary" id="create-cancel">Cancel</button>
+                        <span hidden><button type="submit" class="btn btn-primary">Create</button></span>
+                    </footer>
+                </form>
+            </dialog>
+            <dialog id="move-dialog" aria-labelledby="move-title" aria-describedby="move-summary">
+                <header>
+                    <h3 id="move-title">Move to folder</h3>
+                    <p id="move-summary"></p>
+                </header>
+                <div class="move-body">
+                    <div class="move-nav">
+                        <button type="button" class="btn btn-sm btn-secondary" id="move-up">↑ Up one level</button>
+                        <button type="button" class="btn btn-sm btn-secondary" id="move-root">Workspace root</button>
                     </div>
-                    <div class="stat-card">
-                        <div class="stat-icon disk"><i class="fa-solid fa-hard-drive"></i></div>
-                        <div class="stat-info">
-                            <span class="stat-label">Disk Usage</span>
-                            <span class="stat-value" id="stat-disk">0.0 MB</span>
-                            <span class="stat-sub" id="stat-disk-sub">Limit: 200 MB</span>
-                            <div class="stat-bar"><div class="stat-bar-fill disk" id="stat-disk-bar" style="width: 0%;"></div></div>
-                        </div>
-                    </div>
+                    <nav id="move-path" aria-label="Destination"></nav>
+                    <div id="move-folders" aria-label="Folders"></div>
+                    <p id="move-message" role="status"></p>
                 </div>
-
-                <div class="public-link-card" id="public-link-card">
-                    <div class="public-link-info">
-                        <div class="public-link-header">
-                            <span class="public-link-label"><i class="fa-solid fa-globe"></i> Public Website Access</span>
-                            <span id="dashboard-public-badge" class="badge {{ 'badge-success' if is_running else 'badge-danger' }}">
-                                {{ 'Online (Running)' if is_running else 'Offline (Stopped)' }}
-                            </span>
-                        </div>
-                        <p class="text-muted small">Host platform: {{ host_platform }} &middot; Assigned port: <span id="aws-assigned-port">{{ user_port }}</span></p>
-                        <span class="public-link-label">Cloudflare access</span>
-                        <div class="public-link-url-row cloudflare-access-row">
-                            <a id="dashboard-public-link"
-                               href="{{ public_url if is_running else '#' }}"
-                               target="_blank"
-                               rel="noopener noreferrer"
-                               class="public-link-anchor {{ '' if is_running else 'disabled' }}"
-                               onclick="return handlePublicLinkClick(event)">
-                                {{ public_url }}
-                            </a>
-                    <div class="public-link-actions">
-                        <button type="button" class="btn btn-sm btn-secondary" onclick="copyPublicLink()" title="Copy Public Link">
-                            <i class="fa-solid fa-copy"></i> Copy Link
+                <footer>
+                    <button type="button" class="btn btn-secondary" id="move-cancel">Cancel</button>
+                    <button type="button" class="btn btn-primary" id="move-confirm" disabled>Move here</button>
+                </footer>
+            </dialog>
+            <!-- Drag & Drop / Multi-File / Folder Upload Panel -->
+            <div id="upload-dropzone-panel" class="upload-dropzone-panel" style="display: none;">
+                <div class="upload-dropzone-topbar">
+                    <span class="text-muted small">
+                        <i class="fa-solid fa-folder-open"></i> Target:
+                        <code id="upload-target-path">/home/container/</code>
+                    </span>
+                    <button type="button" class="btn btn-sm btn-secondary" onclick="closeUploadDropzone()" title="Close Upload Box">
+                        <i class="fa-solid fa-xmark"></i> Close
+                    </button>
+                </div>
+                <div id="upload-dropzone" class="upload-dropzone" onclick="triggerMultiFilePicker()">
+                    <i class="fa-solid fa-cloud-arrow-up upload-dropzone-icon"></i>
+                    <div class="upload-dropzone-title">Drag &amp; Drop Files or Folders Here</div>
+                    <div class="upload-dropzone-sub">Click here (or click <strong>Upload</strong> again) to pick multiple files, or select a folder below.</div>
+                    <div class="upload-dropzone-actions" onclick="event.stopPropagation()">
+                        <button type="button" class="btn btn-primary btn-sm" onclick="triggerMultiFilePicker()">
+                            <i class="fa-solid fa-file-circle-plus"></i> Select Multiple Files
                         </button>
-                        <a id="dashboard-public-open-btn"
-                           href="{{ public_url if is_running else '#' }}"
-                           target="_blank"
-                           rel="noopener noreferrer"
-                           class="btn btn-sm {{ 'btn-success' if is_running else 'btn-secondary disabled' }}"
-                           onclick="return handlePublicLinkClick(event)">
-                            <i class="fa-solid fa-up-right-from-square"></i> Open in New Tab
-                        </a>
-                    </div>
-                        </div>
-                        <p class="text-muted small" id="dashboard-public-hint">
-                            {% if is_running %}
-                            Your website is running! Click the link to open it in a new tab.
-                            {% else %}
-                            Start your server console to run your website on this public link.
-                            {% endif %}
-                        </p>
-                    </div>
-
-                </div>
-
-                <div class="panel">
-                    <div class="panel-header">
-                        <h3><i class="fa-solid fa-terminal"></i> Server Console</h3>
-                    </div>
-                    <div class="panel-body console-body">
-                        <div id="terminal-container"></div>
+                        <button type="button" class="btn btn-info btn-sm" onclick="triggerFolderPicker()">
+                            <i class="fa-solid fa-folder-plus"></i> Select Folder (Full Structure)
+                        </button>
                     </div>
                 </div>
             </div>
+            <!-- Upload Progress -->
+            <div id="upload-progress-container" class="upload-progress-container" style="display: none;">
+                <div class="upload-header">
+                    <span class="upload-filename"><i class="fa-solid fa-cloud-arrow-up"></i> Uploading: <span id="upload-filename-text" style="color: var(--accent);">file.txt</span></span>
+                    <span id="upload-percentage" class="upload-percentage">0%</span>
+                </div>
+                <div class="progress-bar-bg">
+                    <div id="upload-progress-bar" class="upload-progress-bar"></div>
+                </div>
+                <div class="upload-footer">
+                    <span id="upload-size" class="upload-size">0.00 MB / 0.00 MB</span>
+                    <span id="upload-speed" class="upload-speed">0 KB/s</span>
+                </div>
+            </div>
 
-            <!-- File Manager Tab -->
-            <div id="tab-files" class="tab-content" style="display: none;">
-                <div class="panel">
-                    <div class="panel-header file-manager-header">
-                        <div class="breadcrumb-nav">
-                            <i class="fa-solid fa-folder-tree"></i>
-                            <span id="file-breadcrumbs">/home/container/</span>
-                        </div>
-                        <div class="file-actions">
-                            <button type="button" id="btn-create" class="btn btn-primary btn-sm" title="Create folder or file" aria-haspopup="dialog" onclick="openCreateDialog()">+ New</button>
-                            <button type="button" id="btn-toggle-upload" class="btn btn-primary btn-sm" onclick="toggleUploadDropzone()">
-                                <i class="fa-solid fa-upload"></i> Upload
-                            </button>
-                            <input type="file" id="file-upload" multiple style="display: none;" onchange="uploadSelectedFiles(this)">
-                            <input type="file" id="folder-upload" webkitdirectory directory multiple style="display: none;" onchange="uploadSelectedFiles(this)">
-
-                            <button type="button" class="btn btn-primary btn-sm" id="move-selected" disabled onclick="openMoveDialog()">
-                                <i class="fa-solid fa-folder-open" aria-hidden="true"></i> Move Selected<span id="move-count"></span>
-                            </button>
-                            <button class="btn btn-info btn-sm" onclick="zipSelectedFiles()"><i
-                                    class="fa-solid fa-file-zipper"></i> Zip Selected</button>
-                            <button class="btn btn-danger btn-sm" onclick="deleteSelectedFiles()"><i
-                                    class="fa-solid fa-trash"></i> Delete Selected</button>
+            <div class="table-container">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th style="width: 40px;"><input type="checkbox" id="select-all" aria-label="Select all items" onclick="toggleSelectAll()"><label for="select-all" class="mobile-label">Select all</label></th>
+                            <th>Name</th>
+                            <th>Size</th>
+                            <th>Modified</th>
+                            <th class="actions">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody id="file-list">
+                        <!-- Files loaded via JS -->
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+</div>
+<!-- Startup Tab -->
+<div id="tab-startup" class="tab-content" style="display: none;">
+    <div class="panel">
+        <div class="panel-header">
+            <h3><i class="fa-solid fa-gears"></i> Startup settings</h3>
+        </div>
+        <div class="panel-body">
+            <div class="startup-grid">
+                <div class="startup-card">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                        <h4 style="margin-bottom: 0;">Startup command</h4>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                            <span class="badge badge-primary">Runtime: <span id="display-runtime">{{ runtime_label }}</span></span>
+                            <span id="display-runtime-lock" class="badge badge-danger" style="display: none;"><i class="fa-solid fa-lock"></i> Locked</span>
+                            <span class="badge badge-info">Assigned Port: <span id="display-port">{{ user_port }}</span></span>
                         </div>
                     </div>
-                    <div class="panel-body">
-                        <div id="file-status" role="status" aria-live="polite" hidden></div>
-                        <dialog id="create-dialog" aria-labelledby="create-title">
-                            <form id="create-form">
-                                <header><h3 id="create-title">Create in this folder</h3></header>
-                                <div class="move-body">
-                                    <p id="create-path"></p>
-                                    <div id="create-options">
-                                        <button type="button" class="btn btn-secondary" data-kind="folder">Folder</button>
-                                        <button type="button" class="btn btn-secondary" data-kind="file">File</button>
-                                    </div>
-                                    <input id="create-name" aria-label="Name" aria-describedby="create-hint" autocomplete="off" required hidden>
-                                    <small id="create-hint"></small>
-                                    <p id="create-error" role="alert"></p>
-                                </div>
-                                <footer>
-                                    <button type="button" class="btn btn-secondary" id="create-cancel">Cancel</button>
-                                    <span hidden><button type="submit" class="btn btn-primary">Create</button></span>
-                                </footer>
-                            </form>
-                        </dialog>
-                        <dialog id="move-dialog" aria-labelledby="move-title" aria-describedby="move-summary">
-                            <header>
-                                <h3 id="move-title">Move to folder</h3>
-                                <p id="move-summary"></p>
-                            </header>
-                            <div class="move-body">
-                                <div class="move-nav">
-                                    <button type="button" class="btn btn-sm btn-secondary" id="move-up">↑ Up one level</button>
-                                    <button type="button" class="btn btn-sm btn-secondary" id="move-root">Workspace root</button>
-                                </div>
-                                <nav id="move-path" aria-label="Destination"></nav>
-                                <div id="move-folders" aria-label="Folders"></div>
-                                <p id="move-message" role="status"></p>
-                            </div>
-                            <footer>
-                                <button type="button" class="btn btn-secondary" id="move-cancel">Cancel</button>
-                                <button type="button" class="btn btn-primary" id="move-confirm" disabled>Move here</button>
-                            </footer>
-                        </dialog>
-                        <!-- Drag & Drop / Multi-File / Folder Upload Panel -->
-                        <div id="upload-dropzone-panel" class="upload-dropzone-panel" style="display: none;">
-                            <div class="upload-dropzone-topbar">
-                                <span class="text-muted small">
-                                    <i class="fa-solid fa-folder-open"></i> Target:
-                                    <code id="upload-target-path">/home/container/</code>
-                                </span>
-                                <button type="button" class="btn btn-sm btn-secondary" onclick="closeUploadDropzone()" title="Close Upload Box">
-                                    <i class="fa-solid fa-xmark"></i> Close
+                    <div class="command-box">
+                        <code id="display-command">python main.py</code>
+                    </div>
+                    <p id="website-url-row" class="text-muted small" style="display: none; margin-top: 8px; line-height: 1.7;">
+                        <strong>Public Website URL:</strong>
+                        <a id="display-public-url" href="{{ public_url }}" target="_blank" rel="noopener noreferrer" style="color: var(--success); font-weight: 600;">{{ public_url }}</a>
+                        <br>
+                        <strong>Local address</strong>
+                        <code id="display-website-url">127.0.0.1:{{ user_port }}</code>
+                    </p>
+                    <p class="text-muted small">The server runs your entry file on the assigned port.</p>
+                </div>
+
+                <div class="form-container">
+                    <div id="startup-message" role="status" style="display: none;"></div>
+
+                    <div class="form-group">
+                        <label>Runtime</label>
+                        <input type="hidden" id="runtime-type" value="{{ active_server.runtime_type }}">
+                        <div class="runtime-selector">
+                            {% for rt_key, rt_label, rt_icon in runtime_choices %}
+                            <button type="button" class="runtime-option-btn{{ ' active' if rt_key == active_server.runtime_type }}" data-runtime="{{ rt_key }}" onclick="selectRuntime('{{ rt_key }}')">
+                                <i class="{{ rt_icon }}"></i> {{ rt_label }}
+                            </button>
+                            {% endfor %}
+                        </div>
+                        <p id="runtime-lock-notice" class="small" style="display: none; color: #f87171; margin-top: 8px;">
+                            <i class="fa-solid fa-lock"></i> Your runtime option is locked by admin. You cannot change it.
+                        </p>
+                        <p id="runtime-availability-notice" class="small" style="display: none; margin-top: 8px;"></p>
+                        <p class="text-muted small">Choose your website language or framework. Settings below adjust automatically.</p>
+                    </div>
+
+                    <div class="form-row">
+                        <div class="form-group half">
+                            <label for="startup-file" id="startup-file-label">Main Python File</label>
+                            <select aria-label="Detected entry files" id="startup-file-select" class="form-control" style="margin-bottom: 8px;" onchange="onStartupFileSelected(this.value)">
+                                <option value="">-- Select detected file or type below --</option>
+                            </select>
+                            <input type="text" id="startup-file" class="form-control" placeholder="main.py">
+                            <p class="text-muted small" id="startup-file-help">The entry point of your application.</p>
+                        </div>
+                        <div class="form-group half" id="group-port">
+                            <label for="startup-port">Port Number</label>
+                            <div class="port-input-group">
+                                <input type="number" id="startup-port" class="form-control" min="1024" max="65535" placeholder="e.g. 5001">
+                                <button type="button" class="btn btn-secondary btn-sm" onclick="autoAssignFreePort()" title="Get a free port number">
+                                    <i class="fa-solid fa-wand-magic-sparkles"></i> Auto-assign
                                 </button>
                             </div>
-                            <div id="upload-dropzone" class="upload-dropzone" onclick="triggerMultiFilePicker()">
-                                <i class="fa-solid fa-cloud-arrow-up upload-dropzone-icon"></i>
-                                <div class="upload-dropzone-title">Drag &amp; Drop Files or Folders Here</div>
-                                <div class="upload-dropzone-sub">Click here (or click <strong>Upload</strong> again) to pick multiple files, or select a folder below.</div>
-                                <div class="upload-dropzone-actions" onclick="event.stopPropagation()">
-                                    <button type="button" class="btn btn-primary btn-sm" onclick="triggerMultiFilePicker()">
-                                        <i class="fa-solid fa-file-circle-plus"></i> Select Multiple Files
-                                    </button>
-                                    <button type="button" class="btn btn-info btn-sm" onclick="triggerFolderPicker()">
-                                        <i class="fa-solid fa-folder-plus"></i> Select Folder (Full Structure)
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                        <!-- Upload Progress -->
-                        <div id="upload-progress-container" class="upload-progress-container" style="display: none;">
-                            <div class="upload-header">
-                                <span class="upload-filename"><i class="fa-solid fa-cloud-arrow-up"></i> Uploading: <span id="upload-filename-text" style="color: var(--accent);">file.txt</span></span>
-                                <span id="upload-percentage" class="upload-percentage">0%</span>
-                            </div>
-                            <div class="progress-bar-bg">
-                                <div id="upload-progress-bar" class="upload-progress-bar"></div>
-                            </div>
-                            <div class="upload-footer">
-                                <span id="upload-size" class="upload-size">0.00 MB / 0.00 MB</span>
-                                <span id="upload-speed" class="upload-speed">0 KB/s</span>
-                            </div>
-                        </div>
-
-                        <div class="table-container">
-                            <table class="data-table">
-                                <thead>
-                                    <tr>
-                                        <th style="width: 40px;"><input type="checkbox" id="select-all" aria-label="Select all items" onclick="toggleSelectAll()"></th>
-                                        <th>Name</th>
-                                        <th>Size</th>
-                                        <th>Modified</th>
-                                        <th class="actions">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody id="file-list">
-                                    <!-- Files loaded via JS -->
-                                </tbody>
-                            </table>
+                            <p class="text-muted small">Use a free port from 1024 to 65535. Stop the server before changing its port.</p>
                         </div>
                     </div>
-                </div>
-            </div>
-            <!-- Startup Tab -->
-            <div id="tab-startup" class="tab-content" style="display: none;">
-                <div class="panel">
-                    <div class="panel-header">
-                        <h3><i class="fa-solid fa-gears"></i> Startup Settings</h3>
-                    </div>
-                    <div class="panel-body">
-                        <div class="startup-grid">
-                            <div class="startup-card">
-                                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
-                                    <h4 style="margin-bottom: 0;">Startup Command</h4>
-                                    <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                                        <span class="badge badge-primary">Runtime: <span id="display-runtime">Python</span></span>
-                                        <span id="display-runtime-lock" class="badge badge-danger" style="display: none;"><i class="fa-solid fa-lock"></i> Locked</span>
-                                        <span class="badge badge-info">Assigned Port: <span id="display-port">-</span></span>
-                                    </div>
-                                </div>
-                                <div class="command-box">
-                                    <code id="display-command">python main.py</code>
-                                </div>
-                                <p id="website-url-row" class="text-muted small" style="display: none; margin-top: 8px; line-height: 1.7;">
-                                    <strong>Public Website URL:</strong>
-                                    <a id="display-public-url" href="{{ public_url }}" target="_blank" rel="noopener noreferrer" style="color: var(--success); font-weight: 600;">{{ public_url }}</a>
-                                    <br>
-                                    <strong>On EC2 only</strong>
-                                    <code id="display-website-url">127.0.0.1:{{ user_port }}</code>
-                                </p>
-                                <p class="text-muted small">Docker runs your entry file using the assigned port. Custom shell commands are ignored.</p>
-                            </div>
 
-                            <div class="form-container" style="margin-top: 30px;">
-                                <div id="startup-message" style="display: none;"></div>
-
-                                <div class="form-group">
-                                    <label>Application Runtime Type</label>
-                                    <input type="hidden" id="runtime-type" value="python">
-                                    <div class="runtime-selector">
-                                        {% for rt_key, rt_label, rt_icon in runtime_choices %}
-                                        <button type="button" class="runtime-option-btn{{ ' active' if rt_key == 'python' }}" data-runtime="{{ rt_key }}" onclick="selectRuntime('{{ rt_key }}')">
-                                            <i class="{{ rt_icon }}"></i> {{ rt_label }}
-                                        </button>
-                                        {% endfor %}
-                                    </div>
-                                    <p id="runtime-lock-notice" class="small" style="display: none; color: #f87171; margin-top: 8px;">
-                                        <i class="fa-solid fa-lock"></i> Your runtime option is locked by admin. You cannot change it.
-                                    </p>
-                                    <p id="runtime-availability-notice" class="small" style="display: none; margin-top: 8px;"></p>
-                                    <p class="text-muted small">Choose your website language or framework. Settings below adjust automatically.</p>
-                                </div>
-
-                                <div class="form-row">
-                                    <div class="form-group half">
-                                        <label for="startup-file" id="startup-file-label">Main Python File</label>
-                                        <select id="startup-file-select" class="form-control" style="margin-bottom: 8px;" onchange="onStartupFileSelected(this.value)">
-                                            <option value="">-- Select detected file or type below --</option>
-                                        </select>
-                                        <input type="text" id="startup-file" class="form-control" placeholder="main.py">
-                                        <p class="text-muted small" id="startup-file-help">The entry point of your application.</p>
-                                    </div>
-                                    <div class="form-group half" id="group-port">
-                                        <label for="startup-port">Port Number</label>
-                                        <div class="port-input-group">
-                                            <input type="number" id="startup-port" class="form-control" min="1024" max="65535" placeholder="e.g. 5001">
-                                            <button type="button" class="btn btn-secondary btn-sm" onclick="autoAssignFreePort()" title="Get a free port number">
-                                                <i class="fa-solid fa-wand-magic-sparkles"></i> Auto Free
-                                            </button>
-                                        </div>
-                                        <p class="text-muted small">Use a free port from 1024 to 65535. Stop the server before changing its port.</p>
-                                    </div>
-                                </div>
-
-                                <div class="form-row" id="group-packages-row">
-                                    <div class="form-group half" id="group-requirements">
-                                        <label for="requirements-file" id="requirements-file-label">Requirements File</label>
-                                        <input type="text" id="requirements-file" class="form-control" placeholder="requirements.txt">
-                                        <p class="text-muted small" id="requirements-file-help">File containing pip dependencies.</p>
-                                    </div>
-                                    <div class="form-group half" id="group-extra-packages">
-                                        <label for="extra-packages" id="extra-packages-label">Additional PY Modules</label>
-                                        <input type="text" id="extra-packages" class="form-control" placeholder="flask requests discord.py">
-                                        <p class="text-muted small" id="extra-packages-help">Space-separated list of pip packages.</p>
-                                    </div>
-                                </div>
-
-                                <div class="startup-card" id="group-startup-command" hidden style="margin: 20px 0;">
-                                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                                        <h4>Startup Information</h4>
-                                        <button type="button" class="btn btn-sm btn-info" onclick="resetStartupCommand()"><i class="fa-solid fa-undo"></i> Reset to Default</button>
-                                    </div>
-                                    <div class="command-box info" style="padding: 0;">
-                                        <textarea id="startup-command" class="form-control" style="background: transparent; color: #e6edf3; border: none; font-family: monospace; height: 120px; resize: vertical; width: 100%; padding: 15px;"></textarea>
-                                    </div>
-                                    <p class="text-muted small">This is the command that will be executed. You can customize the environment logic here.</p>
-                                </div>
-
-                                <button type="button" class="btn btn-primary" onclick="saveStartupSettings()"><i class="fa-solid fa-save"></i> Save Settings</button>
-                            </div>
+                    <div class="form-row" id="group-packages-row">
+                        <div class="form-group half" id="group-requirements">
+                            <label for="requirements-file" id="requirements-file-label">Requirements File</label>
+                            <input type="text" id="requirements-file" class="form-control" placeholder="requirements.txt">
+                            <p class="text-muted small" id="requirements-file-help">File containing pip dependencies.</p>
+                        </div>
+                        <div class="form-group half" id="group-extra-packages">
+                            <label for="extra-packages" id="extra-packages-label">Additional PY Modules</label>
+                            <input type="text" id="extra-packages" class="form-control" placeholder="flask requests discord.py">
+                            <p class="text-muted small" id="extra-packages-help">Space-separated list of pip packages.</p>
                         </div>
                     </div>
-                </div>
-            </div>
-            <!-- Editor Tab -->
-            <div id="tab-editor" class="tab-content" style="display: none;">
-                <div class="panel">
-                    <div class="panel-header editor-header">
-                        <h3 id="editor-filename-display">Editing: file.py</h3>
-                        <div class="file-actions">
-                            <button class="btn btn-primary btn-sm" onclick="saveFile()"><i class="fa-solid fa-save"></i> Save</button>
-                            <button class="btn btn-secondary btn-sm" onclick="closeEditor()"><i class="fa-solid fa-xmark"></i> Cancel</button>
-                            <button class="btn btn-info btn-sm" onclick="closeEditor()"><i class="fa-solid fa-arrow-left"></i> Back</button>
+
+                    <details class="startup-card" id="group-startup-command" {{ 'hidden' if docker_mode }} style="margin-bottom: 20px;">
+                        <summary>Advanced startup settings</summary>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+                            <label for="startup-command">Startup command</label>
+                            <button type="button" class="btn btn-sm btn-info" onclick="resetStartupCommand()"><i class="fa-solid fa-undo"></i> Reset to Default</button>
                         </div>
-                    </div>
-                    <div class="panel-body editor-panel-body" style="padding: 0; height: 600px; position: relative; background: #141414;">
-                        <div id="code-editor"></div>
-                        <textarea id="text-editor" style="display: none;"></textarea>
-                    </div>
+                        <div class="command-box info" style="padding: 0;">
+                            <textarea id="startup-command" class="form-control" style="background: transparent; color: #e6edf3; border: none; font-family: monospace; height: 120px; resize: vertical; width: 100%; padding: 15px;"></textarea>
+                        </div>
+                        <p class="text-muted small">The local launcher uses supported options from this command when starting the entry file.</p>
+                    </details>
+
+                    <button type="button" class="btn btn-primary" onclick="saveStartupSettings()"><i class="fa-solid fa-save"></i> Save Settings</button>
                 </div>
             </div>
         </div>
     </div>
+</div>
+<!-- Editor Tab -->
+<div id="tab-editor" class="tab-content" style="display: none;">
+    <div class="panel">
+        <div class="panel-header editor-header">
+            <h3 id="editor-filename-display">Editing: file.py</h3>
+            <div class="file-actions">
+                <button class="btn btn-primary btn-sm" onclick="saveFile()"><i class="fa-solid fa-save"></i> Save</button>
+                <button class="btn btn-secondary btn-sm" onclick="closeEditor()"><i class="fa-solid fa-xmark"></i> Cancel</button>
+                <button class="btn btn-info btn-sm" onclick="closeEditor()"><i class="fa-solid fa-arrow-left"></i> Back</button>
+            </div>
+        </div>
+        <div class="panel-body editor-panel-body" style="padding: 0; height: 600px; position: relative; background: #141414;">
+            <div id="code-editor"></div>
+            <textarea id="text-editor" style="display: none;"></textarea>
+        </div>
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
     <script data-cfasync="false">
         window.cloudflareBaseUrl = {{ public_url.rsplit('/web/', 1)[0]|tojson }};
         window.initialServerStatus = {{ ('Running' if is_running else 'Stopped')|tojson }};
         window.assignedHostPort = {{ user_port|tojson }};
         window.activeServerId = {{ active_server.id if active_server else 'null' }};
-        window.activeServerName = {{ (active_server.name if active_server else 'Server 1')|tojson }};
-        window.userServerCount = {{ server_count|default(1) }};
     </script>
     <script data-cfasync="false" src="{{ url_for('static', filename='js/app.js', v=asset_version) }}"></script>
-</body>
-
-</html>
+{% endblock %}

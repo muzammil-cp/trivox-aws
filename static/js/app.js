@@ -7,39 +7,55 @@ document.addEventListener('DOMContentLoaded', () => {
     window.currentPath = '';
     window.editor = null;
 
-    // Initialize Ace Editor
-    if (window.ace) {
-        ace.config.set('basePath', '/static/vendor/');
-        window.editor = ace.edit("code-editor");
-        window.editor.session.setUseWorker(false);
-        window.editor.setTheme("ace/theme/monokai");
-        window.editor.session.setMode("ace/mode/python");
-        window.editor.setOptions({
-            fontSize: "14px",
-            showPrintMargin: false,
-            enableBasicAutocompletion: true,
-            enableLiveAutocompletion: true
+    // Keep power controls and plain text logs available if xterm cannot load.
+    const container = document.getElementById('terminal-container');
+    let term;
+    try {
+        term = new Terminal({
+            theme: {
+                background: '#0d0e10', foreground: '#e7e6e3', cursor: '#ff7139',
+                brightBlack: '#a4a5af', green: '#7bdaa1', cyan: '#ff925e', red: '#ff867c', yellow: '#eeb967'
+            },
+            fontFamily: 'Consolas, "Liberation Mono", monospace',
+            fontSize: container.clientWidth < 450 ? 12 : 14, lineHeight: 1.3, convertEol: true, disableStdin: true
         });
+        const fit = new FitAddon.FitAddon();
+        term.loadAddon(fit);
+        term.open(container);
+        fit.fit();
+        new ResizeObserver(() => {
+            if (!container.clientWidth || !container.clientHeight) return;
+            const fontSize = container.clientWidth < 450 ? 12 : 14;
+            if (term.options.fontSize !== fontSize) term.options.fontSize = fontSize;
+            fit.fit();
+        }).observe(container);
+    } catch (error) {
+        console.warn('Using plain text console', error);
+        container.replaceChildren();
+        container.classList.add('plain-console');
+        term = {
+            write(text) {
+                container.textContent = (container.textContent + text.replace(/\x1b\[[0-9;]*m/g, '')).slice(-262144);
+                container.scrollTop = container.scrollHeight;
+            },
+            reset() { container.textContent = ''; }
+        };
     }
-
-    // --- Terminal Setup ---
-    const term = new Terminal({
-        theme: {
-            background: '#000000',
-            foreground: '#e2e8f0',
-            cursor: '#3b82f6'
-        },
-        fontFamily: '"Fira Code", monospace',
-        fontSize: 14,
-        convertEol: true
+    term.write(window.initialServerStatus === 'Running'
+        ? 'Server running. Waiting for application output...\r\n'
+        : 'Server stopped. Press Start to launch.\r\n');
+    document.getElementById('clear-console').onclick = () => term.reset();
+    const expand = document.getElementById('expand-console');
+    expand.onclick = () => {
+        const full = document.querySelector('.console-panel').classList.toggle('expanded');
+        expand.setAttribute('aria-pressed', String(full));
+        expand.title = full ? 'Restore console' : 'Expand console';
+        expand.setAttribute('aria-label', expand.title);
+        expand.firstElementChild.className = full ? 'fa-solid fa-compress' : 'fa-solid fa-expand';
+    };
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && expand.getAttribute('aria-pressed') === 'true') expand.click();
     });
-
-    const fitAddon = new FitAddon.FitAddon();
-    term.loadAddon(fitAddon);
-    term.open(document.getElementById('terminal-container'));
-    fitAddon.fit();
-
-    window.addEventListener('resize', () => fitAddon.fit());
 
     window.lastSocketStatsAt = 0;
 
@@ -80,13 +96,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const procs = data.proc_count !== undefined ? data.proc_count : 0;
         const procLabel = procs === 1 ? '1 proc' : `${procs} procs`;
         if (cpuSub && data.cpu_limit !== undefined) {
-            cpuSub.innerText = `Limit: ${data.cpu_limit}% | ${procLabel}`;
+            cpuSub.innerText = `/ ${data.cpu_limit}% · ${procLabel}`;
         }
         if (memSub && data.mem_limit !== undefined) {
-            memSub.innerText = `Limit: ${data.mem_limit} MB`;
+            memSub.innerText = `/ ${data.mem_limit} MB`;
         }
         if (diskSub && data.disk_limit !== undefined) {
-            diskSub.innerText = `Limit: ${data.disk_limit} MB`;
+            diskSub.innerText = `/ ${data.disk_limit} MB`;
         }
 
         if (data.cpu_val !== undefined && data.cpu_limit > 0) {
@@ -101,19 +117,12 @@ document.addEventListener('DOMContentLoaded', () => {
 
         if (data.port) {
             window.currentUserPort = data.port;
-            const activeBadge = document.getElementById('active-server-badge');
-            if (activeBadge && window.activeServerName) {
-                activeBadge.innerText = `${window.activeServerName} (:${data.port})`;
-            }
         }
         if (data.status) {
             window.serverStatus = data.status;
-            const dot = document.querySelector('.dot');
-            const text = document.getElementById('status-text');
-            if (dot && text) {
-                dot.className = data.status === 'Running' ? 'dot running' : 'dot stopped';
-                text.innerText = data.status;
-            }
+            document.querySelector('#server-status .dot').className = data.status === 'Running' ? 'dot running' : 'dot stopped';
+            document.getElementById('status-text').innerText = data.status;
+            syncPowerButtonState();
         }
         syncCloudflareBaseUrl(data.public_url);
         updateDashboardPublicLink(window.serverStatus, window.currentUserPort);
@@ -121,15 +130,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let statsFallbackTimer = null;
     let statusTimer = null;
-    let navTimer = null;
+    let consoleTimer = null;
     let stopAllPollers = false;
 
     function haltDashboardPollers(redirectUrl) {
         stopAllPollers = true;
         if (statsFallbackTimer) clearInterval(statsFallbackTimer);
         if (statusTimer) clearInterval(statusTimer);
-        if (navTimer) clearInterval(navTimer);
-        try { socket.disconnect(); } catch (_) { }
+        if (consoleTimer) clearInterval(consoleTimer);
+        socket?.disconnect();
         if (redirectUrl) {
             window.location.replace(redirectUrl);
         }
@@ -160,25 +169,54 @@ document.addEventListener('DOMContentLoaded', () => {
             .catch(() => { });
     };
 
-    // --- Socket.IO Setup ---
-    const socket = io();
-    socket.on('connect', () => {
-        socket.emit('join', { server_id: window.activeServerId || null });
-        term.write('\r\n\x1b[32m[SYSTEM] Connected to Server Console\x1b[0m\r\n');
+    // One cursor for socket replay and HTTP fallback prevents duplicates on reconnect.
+    const connection = document.getElementById('connection');
+    let lastSequence = 0;
+    let live = false;
+    let fetchingLog = false;
+    const receive = message => {
+        if (message.seq && message.seq <= lastSequence) return;
+        if (message.seq) lastSequence = message.seq;
+        term.write(message.data);
+    };
+    const socket = window.io?.();
+    socket?.on('connect', () => {
+        socket.emit('join', {server_id: window.activeServerId, after: lastSequence});
     });
-
-    socket.on('console_output', (msg) => {
-        term.write(msg.data);
+    socket?.on('console_output', receive);
+    socket?.on('console_ready', data => {
+        if (data.server_id !== window.activeServerId) return;
+        live = true;
+        connection.textContent = 'Live';
+        connection.classList.add('live');
     });
-
-    socket.on('stats', (data) => {
+    socket?.on('stats', data => {
         window.lastSocketStatsAt = Date.now();
         applyStatsUI(data);
     });
-
-    socket.on('disconnect', () => {
-        term.write('\r\n\x1b[31m[SYSTEM] Disconnected from Server Console\x1b[0m\r\n');
+    socket?.on('disconnect', () => {
+        live = false;
+        connection.classList.remove('live');
+        connection.textContent = 'Reconnecting';
     });
+
+    async function fetchConsole() {
+        if (live || fetchingLog || stopAllPollers || document.hidden) return;
+        fetchingLog = true;
+        try {
+            const res = await fetch(window.withServerId('/api/console?after=' + lastSequence));
+            if (checkStaleResponse(res)) return;
+            const data = await res.json();
+            data.messages.forEach(receive);
+            if (!live) connection.textContent = 'Polling';
+        } catch {
+            if (!live) connection.textContent = 'Reconnecting';
+        } finally {
+            fetchingLog = false;
+        }
+    }
+    consoleTimer = setInterval(fetchConsole, 1500);
+    fetchConsole();
 
     // Immediate stats load + fallback polling if Socket.IO pauses/disconnects
     window.fetchStats(true);
@@ -199,39 +237,7 @@ document.addEventListener('DOMContentLoaded', () => {
             })
             .then(data => {
                 if (!data) return;
-                window.serverStatus = data.status || 'Stopped';
-                if (data.port) window.currentUserPort = data.port;
-                const dot = document.querySelector('.dot');
-                const text = document.getElementById('status-text');
-                if (data.status === 'Running') {
-                    dot.className = 'dot running';
-                    text.innerText = 'Running';
-                } else {
-                    dot.className = 'dot stopped';
-                    text.innerText = 'Stopped';
-                }
-                syncCloudflareBaseUrl(data.public_url);
-                updateDashboardPublicLink(window.serverStatus, window.currentUserPort);
-                syncPowerButtonState();
-            })
-            .catch(() => { });
-    };
-
-    const syncServerCountNav = () => {
-        if (stopAllPollers) return;
-        fetch('/api/my_servers')
-            .then(res => {
-                if (checkStaleResponse(res)) return null;
-                return res.json();
-            })
-            .then(data => {
-                if (!data || data.server_count === undefined) return;
-                window.userServerCount = data.server_count;
-                const showMulti = data.server_count > 1;
-                const navAll = document.getElementById('nav-all-servers');
-                const topAll = document.getElementById('topbar-all-servers-btn');
-                if (navAll) navAll.style.display = showMulti ? '' : 'none';
-                if (topAll) topAll.style.display = showMulti ? '' : 'none';
+                applyStatsUI(data);
             })
             .catch(() => { });
     };
@@ -243,7 +249,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const stopBtn = document.getElementById('btn-stop');
         if (startBtn) startBtn.disabled = disabled || window.serverStatus === 'Running';
         if (restartBtn) restartBtn.disabled = disabled;
-        if (stopBtn) stopBtn.disabled = disabled;
+        if (stopBtn) stopBtn.disabled = disabled || window.serverStatus === 'Stopped';
     };
 
     const syncPowerButtonState = () => {
@@ -252,60 +258,75 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
-    const triggerPowerAction = (endpoint, { requireStopped = false, alertOnError = true } = {}) => {
+    async function triggerPowerAction(action, button) {
         if (window.__trivoxPowerInFlight) return;
-        if (requireStopped && window.serverStatus === 'Running') {
-            return;
-        }
         window.__trivoxPowerInFlight = true;
         setPowerButtonsDisabled(true);
-        fetch(window.withServerId(endpoint), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ server_id: window.activeServerId || null })
-        })
-            .then(res => {
-                if (checkStaleResponse(res)) return null;
-                return res.json();
-            })
-            .then(data => {
-                if (!data) return;
-                if (alertOnError && !data.success && data.message) alert(data.message);
-                if (data.success && (endpoint === '/api/start' || endpoint === '/api/restart')) {
-                    window.serverStatus = 'Running';
-                } else if (endpoint === '/api/stop') {
-                    window.serverStatus = window.initialServerStatus || 'Stopped';
-                }
-            })
-            .catch(() => { })
-            .finally(() => {
-                window.__trivoxPowerInFlight = false;
-                syncPowerButtonState();
-                updateStatus();
-                window.fetchStats(true);
+        button.classList.add('busy');
+        if (document.getElementById('tab-console').style.display === 'none') switchTab('console');
+        term.write('\r\n\x1b[90m[Panel] ' + button.textContent.trim() + ' requested...\x1b[0m\r\n');
+        term.scrollToBottom?.();
+        try {
+            const res = await fetch(window.withServerId('/api/' + action), {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ server_id: window.activeServerId })
             });
-    };
+            if (res.status === 401 || res.redirected) {
+                checkStaleResponse(res);
+                return;
+            }
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                throw new Error(data.message || data.error || 'Server is already stopped.');
+            }
+            window.serverStatus = action === 'stop' ? 'Stopped' : 'Running';
+        } catch (error) {
+            term.write('\r\n\x1b[31m[Panel] ' + error.message + '\x1b[0m\r\n');
+        } finally {
+            button.classList.remove('busy');
+            window.__trivoxPowerInFlight = false;
+            syncPowerButtonState();
+            fetchConsole();
+            updateStatus();
+            window.fetchStats(true);
+        }
+    }
 
-    document.getElementById('btn-start').addEventListener('click', () => {
-        triggerPowerAction('/api/start', { requireStopped: true, alertOnError: true });
-    });
-    document.getElementById('btn-restart').addEventListener('click', () => {
-        triggerPowerAction('/api/restart', { alertOnError: true });
-    });
-    document.getElementById('btn-stop').addEventListener('click', () => {
-        triggerPowerAction('/api/stop', { alertOnError: false });
-    });
+    for (const action of ['start', 'restart', 'stop']) {
+        const button = document.getElementById('btn-' + action);
+        button.addEventListener('click', () => triggerPowerAction(action, button));
+    }
 
     statusTimer = setInterval(() => { if (!document.hidden) updateStatus(); }, 5000);
-    navTimer = setInterval(() => { if (!document.hidden) syncServerCountNav(); }, 6000);
     document.addEventListener('visibilitychange', () => {
         if (!document.hidden && !stopAllPollers) {
             updateStatus();
-            syncServerCountNav();
+            fetchConsole();
             window.fetchStats(true);
         }
     });
     updateStatus();
+
+    // Keep optional editor initialization independent of console startup.
+    if (window.ace) {
+        try {
+            ace.config.set('basePath', '/static/vendor/');
+            window.editor = ace.edit("code-editor");
+            window.editor.session.setUseWorker(false);
+            window.editor.setTheme("ace/theme/monokai");
+            window.editor.session.setMode("ace/mode/python");
+            window.editor.setOptions({
+                fontSize: "14px",
+                showPrintMargin: false,
+                enableBasicAutocompletion: true,
+                enableLiveAutocompletion: true
+            });
+        } catch (error) {
+            window.editor = null;
+            console.warn('Using the plain text editor', error);
+        }
+    }
 
     // --- File Manager ---
     loadFiles();
@@ -345,8 +366,6 @@ function updateDashboardPublicLink(status, port) {
     if (portBadge && port) portBadge.textContent = String(port);
     const linkEl = document.getElementById('dashboard-public-link');
     const openBtn = document.getElementById('dashboard-public-open-btn');
-    const badgeEl = document.getElementById('dashboard-public-badge');
-    const hintEl = document.getElementById('dashboard-public-hint');
     if (!linkEl) return;
 
     const effectivePort = port || window.currentUserPort || document.getElementById('display-port')?.innerText?.trim();
@@ -357,43 +376,18 @@ function updateDashboardPublicLink(status, port) {
         linkEl.innerText = displayUrl;
     }
 
-    if (isRunning && displayUrl) {
-        linkEl.href = hrefUrl;
-        linkEl.classList.remove('disabled');
-        if (openBtn) {
-            openBtn.href = hrefUrl;
-            openBtn.classList.remove('disabled', 'btn-secondary');
-            openBtn.classList.add('btn-success');
-        }
-        if (badgeEl) {
-            badgeEl.className = 'badge badge-success';
-            badgeEl.innerText = 'Online (Running)';
-        }
-        if (hintEl) {
-            hintEl.innerText = 'Your website is running! Click the link to open it in a new tab.';
-        }
-    } else {
-        linkEl.href = '#';
-        linkEl.classList.add('disabled');
-        if (openBtn) {
-            openBtn.href = '#';
-            openBtn.classList.remove('btn-success');
-            openBtn.classList.add('btn-secondary', 'disabled');
-        }
-        if (badgeEl) {
-            badgeEl.className = 'badge badge-danger';
-            badgeEl.innerText = 'Offline (Stopped)';
-        }
-        if (hintEl) {
-            hintEl.innerText = 'Start your server console to run your website on this public link.';
-        }
+    const enabled = isRunning && displayUrl;
+    for (const element of [linkEl, openBtn]) {
+        element.href = enabled ? hrefUrl : '#';
+        element.classList.toggle('disabled', !enabled);
+        element.setAttribute('aria-disabled', String(!enabled));
     }
 }
 
 function handlePublicLinkClick(e) {
     if (window.serverStatus !== 'Running') {
         if (e) e.preventDefault();
-        alert('Server is stopped. Start your server console first to access the public website.');
+        alert('Start your server to open its public website.');
         return false;
     }
     return true;
@@ -404,7 +398,11 @@ function copyPublicLink() {
     const { displayUrl } = buildPublicWebsiteUrls(port && port !== '-' ? port : null);
     if (!displayUrl) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(displayUrl).then(() => alert('Copied: ' + displayUrl))
+        navigator.clipboard.writeText(displayUrl).then(() => {
+            const icon = document.querySelector('#copy-link i');
+            icon.className = 'fa-solid fa-check';
+            setTimeout(() => { icon.className = 'fa-solid fa-copy'; }, 1800);
+        })
             .catch(() => prompt('Copy Cloudflare Link:', displayUrl));
     } else {
         prompt('Public Website Link:', displayUrl);
@@ -426,6 +424,7 @@ function showStartupMessage(message, type) {
     msgBox.style.display = 'block';
     msgBox.className = type === 'success' ? 'alert-success' : 'alert-error';
     msgBox.innerText = message;
+    msgBox.scrollIntoView({block: 'nearest'});
 }
 
 function populateStartupFileSelect(runtimeType, currentFile) {
@@ -624,7 +623,6 @@ function selectRuntime(runtimeType) {
     if (window.runtimeLocked) {
         const msg = 'Your runtime option is locked by admin. You cannot change it.';
         showStartupMessage(msg, 'error');
-        alert(msg);
         return;
     }
     applyRuntimeUI(runtimeType, true);
@@ -659,6 +657,7 @@ function loadStartupSettings() {
             const runtimeType = data.runtime_type || 'python';
             const spec = getRuntimeSpec(runtimeType);
 
+            document.getElementById('server-runtime').textContent = spec.label || runtimeType;
             window.runtimeLocked = Boolean(data.runtime_locked);
             window.lockedRuntimeType = runtimeType;
 
@@ -737,7 +736,6 @@ function saveStartupSettings() {
                 updateDashboardPublicLink(window.serverStatus, data.port);
             }
             showStartupMessage(data.message || 'Settings saved successfully!', 'success');
-            alert(data.message || 'Settings saved successfully');
             loadStartupSettings();
         } else {
             const errMsg = data.message || 'Failed to save settings. Please change the port number.';
@@ -745,32 +743,21 @@ function saveStartupSettings() {
             if (startupPortInput && data.port) {
                 startupPortInput.value = data.port;
             }
-            alert(errMsg);
         }
-    });
+    }).catch(() => showStartupMessage('Unable to save settings. Check your connection and try again.', 'error'));
 }
 
 // --- Tab Switching ---
-function switchTab(tab, e) {
-    document.querySelectorAll('.tab-content').forEach(e => e.style.display = 'none');
-    document.querySelectorAll('.nav-item').forEach(e => e.classList.remove('active'));
-
-    const targetTab = document.getElementById('tab-' + tab);
-    if (targetTab) targetTab.style.display = 'block';
-    if (tab === 'startup') loadStartupSettings();
-
-    // Update sidebar highlight
-    document.querySelectorAll('.nav-item').forEach(item => {
-        if (item.getAttribute('onclick') && item.getAttribute('onclick').includes(`switchTab('${tab}'`)) {
-            item.classList.add('active');
-        }
+function switchTab(tab) {
+    document.querySelectorAll('.tab-content').forEach(element => {
+        element.style.display = element.id === 'tab-' + tab ? 'block' : 'none';
     });
-
-    // Safely handle event object
-    const eventObj = e || (typeof event !== 'undefined' ? event : null);
-    if (eventObj && eventObj.currentTarget && eventObj.currentTarget.classList) {
-        eventObj.currentTarget.classList.add('active');
-    }
+    document.querySelectorAll('[data-tab]').forEach(item => {
+        const active = item.dataset.tab === (tab === 'editor' ? 'files' : tab);
+        item.classList.toggle('active', active);
+        if (active) document.getElementById('page-title').textContent = tab === 'editor' ? 'Editor' : item.textContent.trim();
+    });
+    if (tab === 'startup') loadStartupSettings();
 }
 
 // --- File Manager Logic ---
@@ -1543,11 +1530,4 @@ async function zipSelectedFiles() {
     } catch (err) {
         fileNotice('Zip failed. ' + err.message, true);
     }
-}
-
-function toggleSidebar() {
-    const sidebar = document.querySelector('.sidebar');
-    const overlay = document.getElementById('mobile-overlay');
-    sidebar.classList.toggle('active');
-    if (overlay) overlay.style.display = sidebar.classList.contains('active') ? 'block' : 'none';
 }

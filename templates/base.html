@@ -1,0 +1,85 @@
+{% macro brand() -%}
+<div class="brand">
+    <img src="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}" width="35" height="35" alt="">
+    Trivox
+</div>
+{%- endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#101113">
+    <title>{{ title }} · Trivox Control Panel</title>
+    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='vendor/icons.css', v=asset_version) }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
+    <script data-cfasync="false" src="{{ url_for('static', filename='js/security.js', v=asset_version) }}"></script>
+    <script data-cfasync="false" src="{{ url_for('static', filename='js/panel.js', v=asset_version) }}" defer></script>
+    {% block head %}{% endblock %}
+</head>
+<body class="{{ page }}-page">
+{% if page == 'login' %}
+    {% block login %}{% endblock %}
+{% else %}
+    <button id="mobile-overlay" aria-label="Close navigation" hidden></button>
+    <aside id="sidebar" class="sidebar" aria-label="Panel navigation">
+        {{ brand() }}
+        <nav class="nav-menu">
+            <div class="nav-heading">Workspace</div>
+            <a href="{{ url_for('servers_home') }}" class="nav-item {{ 'active' if page == 'servers' }}">
+                <i class="fa-solid fa-server"></i> My servers
+            </a>
+            {% if page == 'dashboard' %}
+            <div class="nav-heading">Server tools</div>
+            {% for tab, icon, label in [('console','terminal','Console'), ('files','folder-open','File manager'), ('startup','sliders','Startup')] %}
+            <button type="button" class="nav-item {{ 'active' if tab == 'console' }}" data-tab="{{ tab }}"
+                    onclick="switchTab('{{ tab }}')"><i class="fa-solid fa-{{ icon }}"></i>{{ label }}</button>
+            {% endfor %}
+            {% elif page == 'admin' %}
+            <a class="nav-item" href="{{ url_for('dashboard_view') }}"><i class="fa-solid fa-terminal"></i> Dashboard</a>
+            {% endif %}
+            {% if session.is_admin %}
+            <div class="nav-heading">Administration</div>
+            <a href="{{ url_for('admin') }}" class="nav-item {{ 'active' if page == 'admin' }}">
+                <i class="fa-solid fa-users-gear"></i> Admin panel
+            </a>
+            {% endif %}
+        </nav>
+        <div class="sidebar-foot">
+            <img src="{{ url_for('static', filename='img/server-stack.svg', v=asset_version) }}" alt="">
+            <a href="{{ url_for('logout') }}" class="nav-item"><i class="fa-solid fa-right-from-bracket"></i> Sign out</a>
+        </div>
+    </aside>
+    <div class="main-content">
+        <header class="topbar">
+            <button class="mobile-toggle btn-icon" aria-expanded="false" aria-controls="sidebar" aria-label="Open navigation"><i class="fa-solid fa-bars"></i></button>
+            <div class="crumbs">
+                <span class="crumb-root">{{ 'Administration' if page == 'admin' else 'Workspace' }}</span>
+                <i class="fa-solid fa-chevron-right"></i>
+                <span id="page-title">{{ title }}</span>
+                {% if page == 'dashboard' and server_count > 1 %}
+                <select class="server-quick-switch" onchange="location.href='/servers/enter/'+this.value" aria-label="Switch server">
+                    {% for srv in user_servers %}
+                    <option value="{{ srv.id }}" {{ 'selected' if srv.id == active_server.id }}>{{ srv.name }} ({{ srv.port }})</option>
+                    {% endfor %}
+                </select>
+                {% endif %}
+            </div>
+            <div class="user-info">
+                <span class="avatar">{{ session.username[0]|upper }}</span>
+                <div><strong>{{ session.username }}</strong><small>{{ 'Administrator' if session.is_admin else 'User' }}</small></div>
+            </div>
+        </header>
+        <main class="content-wrapper">
+            {% for category, message in get_flashed_messages(with_categories=true) %}
+            <div role="status" class="{{ 'alert-success' if category == 'success' else 'alert-error' }}">{{ message }}</div>
+            {% endfor %}
+            {% block content %}{% endblock %}
+        </main>
+    </div>
+{% endif %}
+{% block scripts %}{% endblock %}
+</body>
+</html>

@@ -2,6 +2,8 @@ import importlib
 from io import BytesIO
 import json
 import os
+import shutil
+import time
 from pathlib import Path
 import sqlite3
 import sys
@@ -160,6 +162,66 @@ class PanelTests(unittest.TestCase):
         client = self.panel.app.test_client()
         self.assertIn(b'csrf-token', client.get('/login').data)
         self.assertEqual(client.post('/login', data={'username':'alice','password':'x'}).status_code,403)
+
+    def test_console_history_is_private_and_resumes_after_last_message(self):
+        panel = self.panel
+        client = self.client()
+        url = '/api/console?server_id=1'
+        with patch.object(panel, 'console_logs', {}):
+            room = panel.proc_manager._room_for(1)
+            panel.console_write(room, 'first')
+            response = client.get(url)
+            self.assertIn('no-store', response.headers['Cache-Control'])
+            cursor = response.json['messages'][0]['seq']
+            self.assertEqual(self.client('bob').get(url).status_code, 403)
+            self.assertEqual(panel.app.test_client().get(url).status_code, 401)
+            panel.console_write(room, 'second')
+            messages = client.get(f'{url}&after={cursor}').json['messages']
+            self.assertEqual([m['data'] for m in messages], ['second'])
+            sock = panel.socketio.test_client(panel.app, flask_test_client=client)
+            try:
+                sock.emit('join', {'server_id': 1, 'after': cursor})
+                events = sock.get_received()
+                self.assertEqual([e['args'][0] for e in events if e['name'] == 'console_output'], messages)
+                self.assertTrue(any(e['name'] == 'console_ready' for e in events))
+            finally:
+                sock.disconnect()
+
+    @unittest.skipUnless(shutil.which('node'), 'Node.js required')
+    def test_node_output_survives_fast_exit_and_metrics_cleanup(self):
+        panel = self.panel
+        client = self.client()
+        with tempfile.TemporaryDirectory() as folder, patch.object(panel, 'console_logs', {}), \
+                patch.object(panel, 'DB_PATH', str(Path(folder) / 'console.db')), \
+                patch.object(panel, 'kill_user_python_processes'), \
+                patch.object(panel, 'proc_manager', panel.ProcessManager()):
+            panel.init_db()
+            (Path(folder) / 'index.js').write_text(
+                "console.log('Node ready'); process.stderr.write('partial error'); process.exitCode = 7;")
+            with panel.connect_db() as db:
+                db.execute("INSERT INTO users (id,username,password) VALUES (1,'alice','unused')")
+                db.execute("""INSERT INTO servers (id,user_id,name,server_dir,port,runtime_type,
+                              startup_file,requirements_file,startup_command)
+                              VALUES (1,1,'test',?,?,'nodejs','index.js','package.json','node index.js')""",
+                           (folder, panel.get_free_port()))
+            db.close()
+            result = client.post('/api/start?server_id=1', headers={'X-CSRF-Token': 'known-test-token'})
+            self.assertTrue(result.json['success'], result.json)
+            process = panel.proc_manager.processes[1]['process']
+            self.assertEqual(process.wait(timeout=8), 7)
+            panel.measure_server_process_tree(1)
+            self.assertNotIn(1, panel.proc_manager.processes)
+            deadline = time.monotonic() + 3
+            while True:
+                messages = client.get('/api/console?server_id=1').json['messages']
+                output = ''.join(m['data'] for m in messages)
+                if 'exited with code 7' in output or time.monotonic() > deadline:
+                    break
+                time.sleep(.02)
+            self.assertIn('Starting Node.js', output)
+            self.assertIn('Node ready', output)
+            self.assertIn('partial error', output)
+            self.assertIn('exited with code 7', output)
 
     def test_recovery_retries_and_honors_stop_and_suspension(self):
         panel = self.panel

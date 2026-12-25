@@ -1,43 +1,42 @@
-<!DOCTYPE html>
-<html lang="en">
-
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Trivox Control Panel - Login</title>
-    <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
-    <link rel="shortcut icon" type="image/svg+xml" href="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
-<meta name="csrf-token" content="{{ csrf_token() }}">
-    <script data-cfasync="false" src="{{ url_for('static', filename='js/security.js') }}"></script>
-</head>
-
-<body class="login-body">
-    <div class="login-container">
-        <div class="login-card">
-            <div class="login-header">
-                <img src="{{ url_for('static', filename='img/trivox-logo.svg', v=asset_version) }}" alt="Trivox Logo" class="login-brand-logo">
-                <h2>Trivox Control</h2>
-                <p>Deploy &amp; Host Apps, Bots, and Websites</p>
-            </div>
-            {% if error %}
-            <div class="alert alert-error">{{ error }}</div>
-            {% endif %}
-            <form method="POST" action="{{ url_for('login') }}">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <div class="form-group">
-                    <label for="username">Username / ID</label>
-                    <input type="text" id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="Enter your ID">
-                </div>
-                <div class="form-group">
-                    <label for="password">Password</label>
-                    <input type="password" id="password" name="password" autocomplete="current-password" required placeholder="Enter your password">
-                </div>
-                <button type="submit" class="btn btn-primary btn-block">Login</button>
-            </form>
+{% extends "base.html" %}
+{% set title = "Sign in" %}
+{% set page = "login" %}
+{% block login %}
+<header class="login-brand">{{ brand() }}<span>Control Panel</span></header>
+<main class="login-layout">
+    <section class="login-art" aria-label="Trivox Hosting">
+        <img src="{{ url_for('static', filename='img/server-stack.svg', v=asset_version) }}" alt="">
+        <div class="hosting-types">
+            <span><i class="fa-solid fa-code"></i> Apps</span>
+            <span><i class="fa-solid fa-robot"></i> Bots</span>
+            <span><i class="fa-solid fa-globe"></i> Websites</span>
         </div>
-    </div>
-</body>
-
-</html>
+    </section>
+    <section class="login-card" aria-labelledby="login-heading">
+        <div class="login-icon"><i class="fa-solid fa-terminal"></i></div>
+        <h1 id="login-heading">Welcome back</h1>
+        <p>Sign in to manage your servers.</p>
+        {% if error %}<div role="alert" class="alert-error">{{ error }}</div>{% endif %}
+        <form method="POST" action="{{ url_for('login') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <div class="form-group">
+                <label for="username">Username or ID</label>
+                <div class="field-icon">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="7.5" r="4"/><path d="M4.5 21v-1a6 6 0 0 1 6-6h3a6 6 0 0 1 6 6v1"/></svg>
+                    <input type="text" id="username" name="username" value="{{ request.form.get('username','') }}" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="Enter your username">
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="password">Password</label>
+                <div class="field-icon password-field">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 14v3"/></svg>
+                    <input type="password" id="password" name="password" autocomplete="current-password" required placeholder="Enter your password">
+                    <button type="button" class="password-eye btn-icon" data-password-toggle aria-controls="password" aria-label="Show password"><i class="fa-solid fa-eye"></i></button>
+                </div>
+            </div>
+            <button type="submit" class="btn btn-primary btn-block">Sign in <i class="fa-solid fa-arrow-right"></i></button>
+        </form>
+        <p class="login-help">Need access? Contact your administrator.</p>
+    </section>
+</main>
+{% endblock %}
