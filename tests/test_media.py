@@ -1,8 +1,8 @@
 """Exercise the production media proxy, URL rewriter, redirects, and static HTML range server on loopback."""
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
-from unittest import TestCase
-import importlib, os, secrets, subprocess, sys, tempfile, threading, time
+from unittest import TestCase, skipUnless
+import importlib, os, secrets, shutil, subprocess, sys, tempfile, threading, time
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from flask import Flask
 import site_proxy
@@ -228,6 +228,67 @@ class RewriteAndStaticTests(TestCase):
             rw('window.location="/next"; if (a / b > 1) {}', 5001, is_js=True),
             'window.location="/web/5001/next"; if (a / b > 1) {}',
         )
+
+    def test_sandboxed_canvas_sources_request_anonymous_cors(self):
+        html = (
+            '<img src="/hero.png" alt="check crossorigin here">'
+            '<VIDEO poster="/still.png"><source src="/clip.mp4"></VIDEO>'
+            '<audio data-crossorigin="example" src="/track.ogg"></audio>'
+            '<img crossorigin src="a"><video CROSSORIGIN="use-credentials"></video>'
+            '<img-card></img-card><!-- <img src="/unchanged"> -->'
+        )
+        rewrite = self.panel._rewrite_proxied_urls
+        result = rewrite(html, 5001, is_html=True, sandboxed=True)
+        self.assertEqual(result.count('crossorigin="anonymous"'), 3)
+        self.assertIn('<img crossorigin="anonymous" src="/web/5001/hero.png"', result)
+        self.assertIn('<VIDEO crossorigin="anonymous" poster="/web/5001/still.png">', result)
+        self.assertIn('<source src="/web/5001/clip.mp4">', result)
+        self.assertIn('<img crossorigin src="a"><video CROSSORIGIN="use-credentials">', result)
+        self.assertIn('<img-card></img-card><!-- <img src="/unchanged"> -->', result)
+        self.assertNotIn('crossorigin="anonymous"', rewrite(html, 5001, is_html=True))
+
+    @skipUnless(shutil.which('node'), 'Node.js required')
+    def test_dynamic_canvas_sources_set_cors_before_loading(self):
+        shim = self.panel._build_site_nav_shim(5001).split('>', 1)[1].rsplit('</script>', 1)[0]
+        # Observe the CORS mode at the instant the native setter starts a fetch.
+        fixture = """
+        const assert = require('node:assert/strict');
+        global.window = global.self = global;
+        self.origin = 'null';
+        class Element {
+            hasAttribute(key) { return key === 'crossorigin' && this.crossOrigin != null; }
+            setAttribute(key, value) { this.request = [value, this.crossOrigin]; }
+        }
+        class HTMLImageElement extends Element {
+            get src() { return this.request[0]; }
+            set src(value) { this.request = [value, this.crossOrigin]; }
+        }
+        class HTMLMediaElement extends Element {}
+        class Document {
+            addEventListener() {}
+            createElement(tag) { return tag === 'video' ? new HTMLMediaElement() : new Element(); }
+        }
+        global.document = new Document();
+        Object.assign(window, { HTMLImageElement, HTMLMediaElement });
+        """
+        checks = """
+        const photo = new HTMLImageElement();
+        photo.src = '/photo.png';
+        assert.deepEqual(photo.request, ['/web/5001/photo.png', 'anonymous']);
+        const still = new HTMLImageElement();
+        still.setAttribute('src', 'still.webp');
+        assert.deepEqual(still.request, ['still.webp', 'anonymous']);
+        assert.equal(document.createElement('video').crossOrigin, 'anonymous');
+        assert.equal(document.createElement('div').crossOrigin, undefined);
+        photo.crossOrigin = 'use-credentials';
+        photo.src = '/second.png';
+        assert.equal(photo.request[1], 'use-credentials');
+        self.origin = 'https://panel.invalid';
+        const local = new HTMLImageElement();
+        local.src = 'local.png';
+        assert.equal(local.request[1], undefined);
+        """
+        subprocess.run(['node', '-'], input=fixture + shim + checks, text=True, check=True, timeout=15)
 
     def test_absolute_urls_modules_and_computed_destinations(self):
         rw = self.panel._rewrite_proxied_urls

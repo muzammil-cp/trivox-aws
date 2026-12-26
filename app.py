@@ -2462,7 +2462,13 @@ def _rewrite_srcset(value, prefix):
     return ','.join(parts)
 
 
-def _rewrite_html_tag(tag, prefix):
+def _rewrite_html_tag(tag, prefix, sandboxed=False):
+    # An opaque document origin makes even a relative image cross-origin.
+    # Request CORS before the HTML parser starts fetching canvas sources.
+    if sandboxed and (media := re.match(r'<(?:img|video|audio)(?=[\s/>])', tag, re.I)):
+        attrs = re.sub(r'"[^"]*"|\'[^\']*\'', '', tag)
+        if not re.search(r'\scrossorigin(?=[\s=/>])', attrs, re.I):
+            tag = media[0] + ' crossorigin="anonymous"' + tag[media.end():]
     is_meta_refresh = (
         re.match(r'^<meta\s', tag, re.IGNORECASE) is not None
         and re.search(r'\bhttp-equiv\s*=\s*["\']?\s*refresh\s*["\']?', tag, re.IGNORECASE) is not None
@@ -2515,6 +2521,21 @@ def _build_site_nav_shim(port):
                 u.startsWith(p+"?") || u.startsWith(p+"#")) return u;
             return p + u;
         }
+        // WebGL and canvas also receive media created in scripts. Set the
+        // mode before assigning src or attaching a <source> to a video.
+        function prepareMedia(el) {
+            if (self.origin === "null" &&
+                (el instanceof HTMLImageElement || el instanceof HTMLMediaElement) &&
+                !el.hasAttribute("crossorigin")) el.crossOrigin = "anonymous";
+        }
+        if (self.origin === "null") {
+            var create = Document.prototype.createElement;
+            Document.prototype.createElement = function() {
+                var el = create.apply(this, arguments);
+                prepareMedia(el);
+                return el;
+            };
+        }
         window.__trivoxNav = {
             set href(u) { location.href = m(u); },
             set pathname(u) { location.pathname = m("/" + String(u).replace(/^\/+/, "")); },
@@ -2532,14 +2553,16 @@ def _build_site_nav_shim(port):
         'if(window.history){["pushState","replaceState"].forEach(function(k){var h=history[k];if(typeof h!=="function")return;'
         'history[k]=function(a,b,u){if(typeof u==="string"||(typeof URL!=="undefined"&&u instanceof URL))u=m(String(u));return h.call(this,a,b,u);};});}'
         'var sa=Element.prototype.setAttribute;Element.prototype.setAttribute=function(n,v){'
+        'if(typeof n==="string"&&/^(src|srcset|poster)$/i.test(n))prepareMedia(this);'
         'if(typeof n==="string"&&/^(href|src|action|poster|formaction|data)$/i.test(n)&&v!==null&&v!==undefined)v=m(String(v));'
         'return sa.call(this,n,v);};'
-        '[[window.HTMLImageElement,"src"],[window.HTMLMediaElement,"src"],[window.HTMLSourceElement,"src"],'
+        '[[window.HTMLImageElement,"src"],[window.HTMLImageElement,"srcset"],[window.HTMLMediaElement,"src"],[window.HTMLSourceElement,"src"],'
         '[window.HTMLScriptElement,"src"],[window.HTMLVideoElement,"poster"],[window.HTMLAnchorElement,"href"],'
         '[window.HTMLLinkElement,"href"],[window.HTMLFormElement,"action"],[window.HTMLButtonElement,"formAction"],'
         '[window.HTMLInputElement,"formAction"],[window.HTMLTrackElement,"src"]].forEach(function(pair){'
         'var c=pair[0],k=pair[1];if(!c||!c.prototype)return;var d=Object.getOwnPropertyDescriptor(c.prototype,k);'
-        'if(d&&d.set&&d.get)Object.defineProperty(c.prototype,k,{configurable:true,enumerable:true,get:d.get,set:function(v){return d.set.call(this,m(v));}});});'
+        'if(d&&d.set&&d.get)Object.defineProperty(c.prototype,k,{configurable:true,enumerable:true,get:d.get,set:function(v){'
+        'prepareMedia(this);return d.set.call(this,k==="srcset"?v:m(v));}});});'
         'document.addEventListener("click",function(e){var t=e.target&&e.target.closest?e.target:(e.target&&e.target.parentElement);'
         'var a=t&&t.closest&&t.closest("a[href],area[href]");if(a){var v=a.getAttribute("href");if(v){var nv=m(v);if(nv!==v)sa.call(a,"href",nv);}}},true);'
         'document.addEventListener("submit",function(e){var fm=e.target;if(fm&&fm.getAttribute){var a=fm.getAttribute("action");if(a){var na=m(a);if(na!==a)sa.call(fm,"action",na);}}'
@@ -2570,7 +2593,7 @@ def _inject_site_nav_shim(html, port):
     return shim + html
 
 
-def _rewrite_proxied_urls(text, port, is_html=False, is_js=False):
+def _rewrite_proxied_urls(text, port, is_html=False, is_js=False, sandboxed=False):
     prefix = f"/web/{int(port)}"
     if is_js:
         return _rewrite_js_urls(text, prefix)
@@ -2598,7 +2621,7 @@ def _rewrite_proxied_urls(text, port, is_html=False, is_js=False):
             open_tag = _rewrite_html_tag(block[:open_end + 1], prefix)
             body = _rewrite_css_urls(block[open_end + 1:close_start], prefix)
             return open_tag + body + block[close_start:]
-        return _rewrite_html_tag(m.group('tag'), prefix)
+        return _rewrite_html_tag(m.group('tag'), prefix, sandboxed=sandboxed)
 
     rewritten = _HTML_TOKEN_RE.sub(repl, text)
     return _inject_site_nav_shim(rewritten, port)

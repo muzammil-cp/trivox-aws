@@ -289,7 +289,8 @@ def forward(port, subpath, origin, rewrite):
             return fail('Demo response exceeds 8 MiB.', 502)
         if rewrite:
             if mime in ('text/html', 'text/css'):
-                data = rewrite(data.decode('utf-8', 'replace'), port, is_html=mime == 'text/html').encode('utf-8')
+                data = rewrite(data.decode('utf-8', 'replace'), port, is_html=mime == 'text/html',
+                               sandboxed=True).encode('utf-8')
             elif mime in ('text/javascript', 'application/javascript'):
                 data = rewrite(data.decode('utf-8', 'replace'), port, is_js=True).encode('utf-8')
         return reply(port, origin, data, status, mime)
